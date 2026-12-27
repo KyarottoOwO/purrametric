@@ -140,6 +140,14 @@ impl Handover {
         self.is_new.store(true, Release);
     }
 
+    /// Closes the output that was replaced, which would keep its device busy.
+    pub fn close_old(&self) {
+        let mut outputs = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_new.load(Acquire) {
+            *outputs = None;
+        }
+    }
+
     /// Whether the second output ended by itself since it was given.
     pub fn is_broken(&self) -> bool {
         self.is_broken.load(Acquire)
@@ -149,7 +157,7 @@ impl Handover {
         if !self.is_new.load(Acquire) {
             return;
         }
-        // Whatever is given back here gets closed by the next `give`, or when all of this ends.
+        // Whatever is given back here gets closed by `close_old`, the next `give`, or at the end.
         if let Ok(mut outputs) = self.outputs.try_lock()
             && self.is_new.swap(false, AcqRel)
         {

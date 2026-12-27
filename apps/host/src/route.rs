@@ -402,6 +402,7 @@ impl Supervisor {
     fn keep_audible(&mut self, second: &Handover, heard_on: &mut Option<String>) {
         let wanted = self.places.output();
         if wanted.is_some() && *heard_on == wanted && !second.is_broken() {
+            second.close_old();
             self.tell(Routing::Running);
             return;
         }
