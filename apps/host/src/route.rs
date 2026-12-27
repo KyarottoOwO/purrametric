@@ -248,9 +248,9 @@ impl Supervisor {
         };
         let flow = Flow::start(way).map_err(unexpected)?;
         let started = Instant::now();
-        if let Some(end) = self.wait_for_sound(&flow) {
-            return Ok(end);
-        }
+        let Some(flow) = self.until_heard(flow, started, listening)? else {
+            return Ok(End::Stopped);
+        };
         self.tell(Routing::Running);
         loop {
             let events = [&*self.stop, flow.ended(), &self.devices_changed];
@@ -294,9 +294,9 @@ impl Supervisor {
         .map_err(unexpected)?;
 
         let started = Instant::now();
-        if let Some(end) = self.wait_for_sound(&flow) {
-            return Ok(end);
-        }
+        let Some(flow) = self.until_heard(flow, started, cable_problem)? else {
+            return Ok(End::Stopped);
+        };
         let mut unused_since = None;
         let mut heard_on = None;
         loop {
@@ -333,11 +333,18 @@ impl Supervisor {
         }
     }
 
-    /// Only sound that arrives proves that it works. When it doesn't, `flow` ends soon.
-    fn wait_for_sound(&self, flow: &Flow) -> Option<End> {
+    /// Only sound that arrives proves that it works. When none does, `flow` ends soon. `None` when
+    /// it isn't wanted any more.
+    fn until_heard(
+        &self,
+        flow: Flow,
+        started: Instant,
+        output: fn(Trouble) -> Problem,
+    ) -> Result<Option<Flow>, Problem> {
         match Event::wait_any(&[&self.stop, flow.playing(), flow.ended()], None) {
-            Ok(Wait::Set(0)) => Some(End::Stopped),
-            _ => None,
+            Ok(Wait::Set(0)) => Ok(None),
+            Ok(Wait::Set(1)) => Ok(Some(flow)),
+            _ => Err(problem(flow.fault(), started, output)),
         }
     }
 

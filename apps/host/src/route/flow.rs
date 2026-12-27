@@ -262,7 +262,7 @@ impl Way {
         loop {
             match path.wait(stop, capture.ready()) {
                 Ok(Wait::Set(0)) => return Ok(()),
-                Ok(Wait::Set(1)) => last_sound = Instant::now(),
+                Ok(Wait::Set(1)) => {}
                 Ok(Wait::Set(_)) if last_sound.elapsed() < PATIENCE => {
                     path.look().map_err(output)?;
                     continue;
@@ -271,14 +271,21 @@ impl Way {
             }
             path.handover.take(&mut path.second);
             let mut result = Ok(());
+            let mut has_sound = false;
             let read = capture.read(|packet| {
+                has_sound = true;
                 if result.is_ok() {
                     result = path.pass_on(packet);
                 }
             });
             read.map_err(microphone)?;
             result.map_err(output)?;
-            if !is_playing {
+            if has_sound {
+                last_sound = Instant::now();
+            } else if last_sound.elapsed() > PATIENCE {
+                return Err(Fault::Silent);
+            }
+            if has_sound && !is_playing {
                 is_playing = true;
                 playing.set();
             }

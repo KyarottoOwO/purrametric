@@ -656,3 +656,21 @@ fn says_what_is_missing() {
     stage.places.cables.clear();
     assert_eq!(reason(&stage, &microphone, feed(false)), NO_CABLE);
 }
+
+/// Nothing plays on the stand-in for the microphone, so nothing comes from it either.
+#[test]
+#[ignore = "needs virtual devices"]
+fn a_microphone_that_brings_nothing_is_not_called_running() {
+    let stage = Stage::new();
+    stage.write_settings(&Sound::default());
+    stage.set_output(Some(&stage.cable().playback));
+    let silent = Routing::Failed {
+        reason: MICROPHONE_SILENT.into(),
+    };
+    let (router, reports) = stage.start(&stage.microphone, Job::Monitor);
+    assert_eq!(next(&reports), silent);
+    drop(router);
+    stage.set_output(None);
+    let (_router, reports) = stage.start(&stage.microphone, feed(true));
+    assert_eq!(next(&reports), silent);
+}
