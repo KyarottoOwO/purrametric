@@ -1,8 +1,9 @@
-//! Reads equalizer settings other programs made.
+//! Reads equalizer settings that we and other programs made, and writes them.
 
 mod apo;
 mod curve;
 mod draft;
+pub mod export;
 mod filter;
 mod installed;
 mod peace;
@@ -12,13 +13,15 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
-use chain::Preset;
+use chain::filter::MAX_BANDS;
+use chain::{Band, Preset};
 
 pub use installed::installed_presets;
 
 /// The biggest files these programs write have a few ten thousand characters.
 const MAX_BYTES: u64 = 1 << 20;
 const MAX_NAME_LENGTH: usize = 80;
+const MAX_PREAMP: f32 = 60.0;
 
 /// What was found in a file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,12 +31,15 @@ pub struct Imported {
     pub left_out: Vec<String>,
 }
 
-/// Reads an Equalizer APO, Peace, AutoEq or REW file.
+/// Reads a file of ours, or one from Equalizer APO, Peace, AutoEq or REW.
 pub fn read(path: &Path) -> Result<Imported, String> {
     // Files are recognized by their full path when they include each other.
     let path = fs::canonicalize(path).map_err(|_| "Windows can't find it.")?;
     let mut reader = Reader::default();
     let text = reader.read_text(&path)?;
+    if text.trim_start().starts_with('{') {
+        return read_ours(&path, &text);
+    }
 
     let mut config = apo::Config::new(&mut reader);
     let is_known = if peace::is_peace(&path, &text) {
@@ -65,6 +71,39 @@ pub fn read(path: &Path) -> Result<Imported, String> {
     Ok(Imported {
         presets: presets.collect(),
         left_out: reader.left_out.into_iter().map(String::from).collect(),
+    })
+}
+
+/// Somebody else may have made the file, so nothing in it is taken for granted.
+fn read_ours(path: &Path, text: &str) -> Result<Imported, String> {
+    const DAMAGED: &str = "It isn't a Purrametric preset, or it is damaged.";
+    let mut preset: Preset = serde_json::from_str(text).map_err(|_| DAMAGED)?;
+    let mut left_out = Vec::new();
+    if preset.eq.bands.len() > MAX_BANDS {
+        preset.eq.bands.truncate(MAX_BANDS);
+        left_out.push(format!("the bands after the first {MAX_BANDS}"));
+    }
+    preset
+        .eq
+        .bands
+        .iter_mut()
+        .for_each(|band| *band = Band::sanitized(*band));
+    preset.eq.preamp = preset.eq.preamp.clamp(-MAX_PREAMP, MAX_PREAMP);
+    if let Some(noise) = &mut preset.noise {
+        noise.strength = noise.strength.clamp(0.0, 1.0);
+    }
+    let name: String = (preset.name.trim().chars())
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_LENGTH)
+        .collect();
+    preset.name = if name.is_empty() {
+        preset_name(path)
+    } else {
+        name
+    };
+    Ok(Imported {
+        presets: vec![preset],
+        left_out,
     })
 }
 

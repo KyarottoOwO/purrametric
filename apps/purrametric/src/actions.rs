@@ -1,13 +1,14 @@
 //! What buttons do when it takes more than changing a setting.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chain::message::FoundPlugin;
 use chain::{Flow, Plugin};
 use devices::Device;
 use futures::channel::oneshot;
 use gpui::{prelude::*, *};
+use import::export::{self, Format};
 use setup::{Problem, State, Task as SetupTask};
 
 use crate::library::Library;
@@ -182,7 +183,8 @@ pub fn import_files(studio: &mut Studio, files: &[PathBuf], cx: &mut Context<Stu
                     let left_out = imported.left_out.join(", ");
                     studio.warn(format!("“{shown}” was imported without: {left_out}"));
                 }
-                for preset in imported.presets {
+                for mut preset in imported.presets {
+                    preset.name = studio.free_name(&preset);
                     names.push(preset.name.clone());
                     studio.add_preset(preset, cx);
                 }
@@ -199,6 +201,36 @@ pub fn import_files(studio: &mut Studio, files: &[PathBuf], cx: &mut Context<Stu
         _ => studio.tell(format!("Imported {} presets.", names.len())),
     }
     cx.notify();
+}
+
+/// Lets the user save the selected device's EQ as a file for others.
+pub fn export_preset(studio: &Entity<Studio>, format: Format, cx: &mut App) {
+    let preset = studio.read(cx).sound_as_preset();
+    let name = (preset.name).replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
+    let name = format!("{name}.{}", format.extension());
+    // Without a folder, Windows opens the one that was used last.
+    let answer = cx.prompt_for_new_path(Path::new(""), Some(&name));
+    let studio = studio.clone();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(mut path))) = answer.await else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension(format.extension());
+        }
+        let result = export::write(&path, &preset, format);
+        let shown = path.file_name().unwrap_or_default().to_string_lossy();
+        cx.update(|cx| {
+            studio.update(cx, |studio, cx| {
+                match result {
+                    Ok(()) => studio.tell(format!("Saved “{shown}”.")),
+                    Err(error) => studio.warn(format!("“{shown}” couldn't be saved: {error}")),
+                }
+                cx.notify();
+            });
+        });
+    })
+    .detach();
 }
 
 fn ask(

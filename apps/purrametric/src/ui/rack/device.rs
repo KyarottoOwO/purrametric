@@ -3,9 +3,10 @@
 use chain::Chain;
 use devices::Device;
 use gpui::{prelude::*, *};
+use import::export::Format;
 use setup::State;
 
-use super::{Menu, Rack};
+use super::{Menu, PresetPage, Rack};
 use crate::actions;
 use crate::studio::SetupWork;
 use crate::theme::palette;
@@ -272,51 +273,144 @@ impl Rack {
                 .update(cx, |studio, cx| studio.delete_preset(&name, cx));
         });
         let p = palette(cx);
-        let tiles =
-            pickers::preset_tiles(self.studio.read(cx), &self.walk, apply, delete, window, cx)
-                .into_any_element();
+        let page = div()
+            .w(px(440.0))
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0));
         let head = div().flex().items_center().gap(px(8.0)).h(px(30.0));
-        let head = if self.is_naming_preset {
-            head.child(self.preset_name.clone())
+        let back = button("back to presets", Look::Plain, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.show_presets(window, cx)))
+            .child("Cancel");
+        let head = match self.preset_page {
+            PresetPage::Import => {
+                let head = head
+                    .child(self.title("Import presets").flex_1())
+                    .child(back);
+                return page.child(head).child(self.import_page(cx));
+            }
+            PresetPage::Export => {
+                let head = head
+                    .child(self.title("Export this sound").flex_1())
+                    .child(back);
+                return page.child(head).child(self.export_page(cx));
+            }
+            PresetPage::Naming => head
+                .child(self.preset_name.clone())
                 .child(
                     button("save preset", Look::Accent, cx)
                         .on_click(cx.listener(|this, _, window, cx| this.save_preset(window, cx)))
                         .child("Save"),
                 )
-                .child(
-                    button("don't save preset", Look::Plain, cx)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.stop_naming(window, cx);
+                .child(back),
+            PresetPage::Presets => {
+                let turn_to = |id, text, symbol, to| {
+                    button(id, Look::Plain, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.preset_page = to;
+                            cx.notify();
                         }))
-                        .child("Cancel"),
-                )
-        } else {
-            head.child(self.title("Presets").flex_1())
-                .child(
-                    button("import presets", Look::Plain, cx)
-                        .tooltip(tip("From Equalizer APO, Peace, AutoEq or REW"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_menu(window, cx);
-                            actions::import_presets(&this.studio, cx);
-                        }))
-                        .child(icon("folder", 15.0, p.muted))
-                        .child("Import"),
-                )
-                .child(
-                    button("name preset", Look::Raised, cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.name_preset(window, cx)))
-                        .child(icon("plus", 15.0, p.muted))
-                        .child("Save current"),
-                )
+                        .child(icon(symbol, 15.0, p.muted))
+                        .child(text)
+                };
+                head.child(self.title("Presets").flex_1())
+                    .child(turn_to(
+                        "import presets",
+                        "Import",
+                        "folder",
+                        PresetPage::Import,
+                    ))
+                    .child(turn_to(
+                        "export preset",
+                        "Export",
+                        "download",
+                        PresetPage::Export,
+                    ))
+                    .child(
+                        button("name preset", Look::Raised, cx)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.name_preset(window, cx)),
+                            )
+                            .child(icon("plus", 15.0, p.muted))
+                            .child("Save current"),
+                    )
+            }
         };
+        let tiles =
+            pickers::preset_tiles(self.studio.read(cx), &self.walk, apply, delete, window, cx);
+        page.child(head).child(tiles)
+    }
+
+    fn import_page(&self, cx: &mut Context<Self>) -> Div {
+        const READABLE: [(&str, &str); 5] = [
+            ("Purrametric", "Files that end in .purrametric"),
+            ("Equalizer APO", "config.txt and other files with filters"),
+            ("Peace", "Files that end in .peace"),
+            (
+                "AutoEq",
+                "ParametricEQ.txt, FixedBandEQ.txt and GraphicEQ.txt",
+            ),
+            ("Room EQ Wizard", "Filters saved as text"),
+        ];
+        let p = palette(cx);
+        let rows = READABLE.map(|(program, files)| {
+            div()
+                .flex()
+                .gap(px(10.0))
+                .child(div().flex_none().w(px(120.0)).child(program))
+                .child(div().flex_1().min_w_0().text_color(p.muted).child(files))
+        });
+        let choose = button("choose files", Look::Accent, cx)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_menu(window, cx);
+                actions::import_presets(&this.studio, cx);
+            }))
+            .child("Choose files");
         div()
-            .w(px(440.0))
-            .p(px(14.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(head)
-            .child(tiles)
+            .gap(px(8.0))
+            .children(rows)
+            .child(div().flex().pt(px(6.0)).child(choose))
+    }
+
+    fn export_page(&self, cx: &mut Context<Self>) -> Div {
+        let formats = [
+            (
+                "For Purrametric",
+                "Keeps everything. Friends open it with Import.",
+                Format::Purrametric,
+            ),
+            (
+                "For Equalizer APO",
+                "A text file that Peace and many other equalizers read too.",
+                Format::EqualizerApo,
+            ),
+        ];
+        let p = palette(cx);
+        let rows = formats.map(|(name, about, format)| {
+            button(name, Look::Raised, cx)
+                .h(px(52.0))
+                .aria_label(format!("{name}. {about}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_menu(window, cx);
+                    actions::export_preset(&this.studio, format, cx);
+                }))
+                .child(icon("download", 16.0, p.muted))
+                .child(
+                    div()
+                        .child(name)
+                        .child(div().text_size(px(12.0)).text_color(p.muted).child(about)),
+                )
+        });
+        let note = "Only the equalizer goes into the file, not your plugins or noise suppression.";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .children(rows)
+            .child(div().text_size(px(12.0)).text_color(p.muted).child(note))
     }
 
     fn name_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,7 +419,7 @@ impl Rack {
         let name = own
             .filter(|name| studio.own_preset(name).is_some())
             .unwrap_or_else(|| "My sound".into());
-        self.is_naming_preset = true;
+        self.preset_page = PresetPage::Naming;
         (self.preset_name).update(cx, |input, cx| input.set_text(&name, cx));
         window.focus(&self.preset_name.focus_handle(cx), cx);
         cx.notify();
@@ -335,12 +429,12 @@ impl Rack {
         let name = self.preset_name.read(cx).text().to_owned();
         if !name.trim().is_empty() {
             (self.studio).update(cx, |studio, cx| studio.save_as_preset(&name, cx));
-            self.stop_naming(window, cx);
+            self.show_presets(window, cx);
         }
     }
 
-    pub(super) fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_naming_preset = false;
+    pub(super) fn show_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preset_page = PresetPage::Presets;
         window.focus(&self.walk.panel, cx);
         cx.notify();
     }

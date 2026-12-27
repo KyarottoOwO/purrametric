@@ -447,6 +447,26 @@ impl Studio {
         }
     }
 
+    /// The selected device's EQ, under the name of the preset it came from.
+    pub fn sound_as_preset(&self) -> Preset {
+        let name = self.current_preset().map_or("My sound", |(name, _)| name);
+        Preset {
+            name: name.to_owned(),
+            eq: self.chain().eq,
+            noise: None,
+        }
+    }
+
+    /// A name for an imported preset that doesn't replace another sound of the user.
+    pub fn free_name(&self, preset: &Preset) -> String {
+        let is_free = |name: &str| self.own_preset(name).is_none_or(|own| own.eq == preset.eq);
+        let numbered = (2..).map(|number| format!("{} {number}", preset.name));
+        std::iter::once(preset.name.clone())
+            .chain(numbered)
+            .find(|name| is_free(name))
+            .expect("there are more numbers than presets")
+    }
+
     /// Saves the selected device's EQ as a preset. An own preset with this name is replaced.
     pub fn save_as_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
@@ -455,8 +475,7 @@ impl Studio {
         }
         let preset = Preset {
             name: name.to_owned(),
-            eq: self.chain().eq,
-            noise: None,
+            ..self.sound_as_preset()
         };
         let replaced = self.own_preset(name).cloned();
         self.add_preset(preset, cx);

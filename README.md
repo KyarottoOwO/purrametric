@@ -17,7 +17,8 @@ Windows, for all your programs at once. Free and open source, written in Rust.
   see the sound before and after while you change it.
 - **VST3 and VST2 plugins** run in a program of their own. If one crashes, your sound goes on without
   it, and Windows' audio isn't affected.
-- **Imports your presets** from Equalizer APO, Peace, AutoEq and REW.
+- **Shares presets.** Save your equalizer as a file for friends or for Equalizer APO, and import files
+  from Purrametric, Equalizer APO, Peace, AutoEq and REW.
 - **Virtual microphone**, if you want one: the finished sound can go into a virtual cable such as
   [VB-CABLE](https://vb-audio.com/Cable/) instead.
 - **Stays out of the way.** In the tray it used about 14 MB of memory and no measurable processor

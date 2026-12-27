@@ -86,6 +86,16 @@ impl Parts {
     }
 }
 
+/// What the preset menu shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PresetPage {
+    #[default]
+    Presets,
+    Naming,
+    Import,
+    Export,
+}
+
 pub struct Rack {
     parts: Parts,
     studio: Entity<Studio>,
@@ -108,7 +118,7 @@ pub struct Rack {
     /// Where the keyboard was before a menu opened.
     focus_before: Option<FocusHandle>,
     forgetting_remark: Option<Task<()>>,
-    is_naming_preset: bool,
+    preset_page: PresetPage,
     is_in_settings: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -189,7 +199,7 @@ impl Rack {
                 window,
                 |this: &mut Rack, _, event: &TextEvent, window, cx| match event {
                     TextEvent::Accepted => this.save_preset(window, cx),
-                    TextEvent::Cancelled => this.stop_naming(window, cx),
+                    TextEvent::Cancelled => this.show_presets(window, cx),
                     TextEvent::Changed => {}
                 },
             ),
@@ -231,7 +241,7 @@ impl Rack {
             walk: Rc::new(Walk::new(cx)),
             focus_before: None,
             forgetting_remark: None,
-            is_naming_preset: false,
+            preset_page: PresetPage::default(),
             is_in_settings: false,
             focus,
             _subscriptions: subscriptions,
@@ -277,7 +287,7 @@ impl Rack {
         if self.menu.take().is_none() {
             return;
         }
-        self.is_naming_preset = false;
+        self.preset_page = PresetPage::default();
         let focus = self.focus_before.take();
         window.focus(focus.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();

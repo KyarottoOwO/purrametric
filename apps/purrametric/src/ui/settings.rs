@@ -180,7 +180,7 @@ impl SettingsPage {
         let installed = &self.found_presets;
         let import_row = setting(
             "Import",
-            "Reads Equalizer APO, Peace, AutoEq and REW files.",
+            "Reads files from Purrametric, Equalizer APO, Peace, AutoEq and Room EQ Wizard.",
             p,
         )
         .when(!installed.is_empty(), |row| {
