@@ -19,7 +19,7 @@ fn main() -> ExitCode {
         "host" => host::run(),
         "scan" => scan::run(arguments),
         "probe" => scan::probe(arguments),
-        "admin" => admin::run(arguments),
+        "admin" => std::process::exit(admin::run(arguments) as i32),
         _ => Err(anyhow::anyhow!(
             "This program belongs to Purrametric and isn't started by hand."
         )),
