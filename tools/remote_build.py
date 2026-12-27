@@ -17,6 +17,7 @@ import tarfile
 from pathlib import Path
 
 TARGET = "x86_64-pc-windows-msvc"
+LEAST_FREE_GB = 3
 
 
 def files_in(folder: Path) -> set[Path]:
@@ -79,6 +80,8 @@ def send(found: dict[Path, str], sources: Path, incoming: Path) -> None:
 
 def main() -> int:
     root = Path.cwd()
+    if shutil.disk_usage(root).free < LEAST_FREE_GB << 30:
+        sys.exit(f"The build machine has less than {LEAST_FREE_GB} GB of disk space left.")
     incoming, copy, command = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     sources = root / "copies" / copy
     sources.mkdir(parents=True, exist_ok=True)
