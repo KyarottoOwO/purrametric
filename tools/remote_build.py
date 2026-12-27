@@ -30,6 +30,11 @@ def mirror(incoming: Path, sources: Path) -> None:
     wanted = files_in(incoming)
     for path in files_in(sources) - wanted:
         (sources / path).unlink()
+        # Cargo takes any folder in crates/ for a crate.
+        for folder in path.parents:
+            if any((sources / folder).iterdir()):
+                break
+            (sources / folder).rmdir()
     for path in wanted:
         new, old = incoming / path, sources / path
         if not old.exists() or not filecmp.cmp(new, old, shallow=False):
