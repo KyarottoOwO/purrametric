@@ -628,6 +628,18 @@ impl Studio {
         self.sync_hosts();
     }
 
+    /// A stream looks for its settings only once, when it starts. They have to be there before a
+    /// device is attached, or it wouldn't notice being turned on.
+    pub fn prepare_device(&mut self, id: &str) {
+        if self.settings.devices.contains_key(id) {
+            self.publish(id);
+        } else if let Err(error) = self.write_sound(link::device_key(id), &Sound::default()) {
+            self.warn(format!(
+                "The sound settings couldn't be handed over: {error}"
+            ));
+        }
+    }
+
     fn write_sound(&mut self, key: String, sound: &Sound) -> io::Result<()> {
         let file = match self.files.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),

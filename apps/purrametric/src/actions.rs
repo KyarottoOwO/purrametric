@@ -46,6 +46,7 @@ pub fn set_up_device(studio: &Entity<Studio>, device: Device, cx: &mut App) {
         ),
     };
     studio.update(cx, |studio, cx| {
+        studio.prepare_device(&device.id);
         studio.being_set_up = Some((device.id.clone(), work));
         cx.notify();
     });
