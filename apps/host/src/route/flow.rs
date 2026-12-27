@@ -61,6 +61,7 @@ impl Effects {
             channels: CHANNELS as u32,
         };
         live.claim(LIVE_OWNER, shape);
+        plugins.set_sample_rate(SAMPLE_RATE);
         Ok(Effects {
             processor: Processor::new(SAMPLE_RATE, channels, USUAL_BLOCK, &start),
             settings,
