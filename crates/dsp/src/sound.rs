@@ -1,0 +1,69 @@
+use chain::filter::MAX_BANDS;
+use chain::{Band, Chain};
+
+/// The part of a [`Chain`] the audio thread needs, in a fixed size so it can be copied there
+/// without allocating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sound {
+    /// How much noise to remove, from 0 to 1. Off when `None`.
+    pub noise: Option<f32>,
+    pub gate: bool,
+    /// dB.
+    pub preamp: f32,
+    /// Whether the plugin host takes part.
+    pub plugins: bool,
+    bands: [Band; MAX_BANDS],
+    band_count: usize,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Sound::new(None, false, 0.0, false, &[])
+    }
+}
+
+impl Sound {
+    pub fn new(
+        noise: Option<f32>,
+        gate: bool,
+        preamp: f32,
+        plugins: bool,
+        bands: &[Band],
+    ) -> Sound {
+        let band_count = bands.len().min(MAX_BANDS);
+        let mut kept = [Band::default(); MAX_BANDS];
+        kept[..band_count].copy_from_slice(&bands[..band_count]);
+        Sound {
+            noise,
+            gate,
+            preamp,
+            plugins,
+            bands: kept,
+            band_count,
+        }
+    }
+
+    pub fn of(chain: &Chain) -> Sound {
+        if !chain.enabled {
+            return Sound::default();
+        }
+        let is_eq_on = chain.eq.enabled;
+        // The curve's highest point hardly depends on the sample rate, so the most common one does.
+        let preamp = if is_eq_on {
+            chain.eq.effective_preamp(48_000.0)
+        } else {
+            0.0
+        };
+        Sound::new(
+            chain.noise.enabled.then_some(chain.noise.strength),
+            chain.noise.gate,
+            preamp,
+            chain.plugins.iter().any(|plugin| plugin.enabled),
+            if is_eq_on { &chain.eq.bands } else { &[] },
+        )
+    }
+
+    pub fn bands(&self) -> &[Band] {
+        &self.bands[..self.band_count]
+    }
+}

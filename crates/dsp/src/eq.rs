@@ -211,16 +211,20 @@ impl Filter {
             ic2 = 2.0 * v2 - ic2;
             *sample = m0 * v0 + m1 * v1 + m2 * v2;
         }
-        // A NaN from the device would otherwise stay in the filter forever.
-        let is_sound = ic1.is_finite() && ic2.is_finite();
-        self.memory[channel] = if is_sound {
-            Memory {
-                band: ic1,
-                low: ic2,
-            }
-        } else {
-            Memory::default()
+        self.memory[channel] = Memory {
+            band: remembered(ic1),
+            low: remembered(ic2),
         };
+    }
+}
+
+/// Drops what would otherwise never leave a filter: NaN and infinity from the device, and fading
+/// values so close to zero that the CPU takes many times longer to calculate with them.
+fn remembered(value: f64) -> f64 {
+    if (1e-30..1e30).contains(&value.abs()) {
+        value
+    } else {
+        0.0
     }
 }
 

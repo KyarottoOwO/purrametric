@@ -30,7 +30,7 @@ impl Ramp {
         self.frames_left == 0 && self.now == value
     }
 
-    pub fn next(&mut self) -> f32 {
+    pub fn next_gain(&mut self) -> f32 {
         if self.frames_left > 0 {
             self.frames_left -= 1;
             self.now = if self.frames_left == 0 {
@@ -47,7 +47,7 @@ impl Ramp {
             return;
         }
         for frame in interleaved.chunks_exact_mut(channels) {
-            let gain = self.next();
+            let gain = self.next_gain();
             for sample in frame {
                 *sample *= gain;
             }

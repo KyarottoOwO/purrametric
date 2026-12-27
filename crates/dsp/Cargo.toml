@@ -7,3 +7,4 @@ publish = false
 
 [dependencies]
 chain.workspace = true
+rnnoise.workspace = true
