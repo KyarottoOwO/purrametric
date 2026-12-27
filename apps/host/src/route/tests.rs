@@ -537,6 +537,13 @@ fn an_installed_cable_passes_the_sound_on() {
     assert!(after.ticks.iter().any(|tick| *tick > steady_from));
 }
 
+/// Only to look at who uses it.
+fn another_recording_device(id: &str) -> String {
+    let mut devices = devices::list().unwrap().into_iter();
+    let other = devices.find(|it| it.flow == Direction::Recording && it.id != id);
+    other.expect("needs another recording device").id
+}
+
 /// Steam's microphone garbles sound, because its two ends have different formats, but its clock
 /// and its packets are those of a device that records.
 #[test]
@@ -546,12 +553,10 @@ fn a_mono_recording_device_with_another_rate_works() {
     stage.write_settings(&Sound::default());
     let microphone = stage.cable().recording.clone();
     let source = stage.cable().playback.clone();
-    let mut devices = devices::list().unwrap().into_iter();
-    let other = devices.find(|it| it.flow == Direction::Recording && it.id != microphone);
     stage.places.cables = vec![Cable {
         playback: stage.microphone.clone(),
         other_playback: Vec::new(),
-        recording: other.expect("needs another recording device to look at").id,
+        recording: another_recording_device(&microphone),
         microphone_name: "Test".into(),
     }];
     let _signal = play_signal(&source, Signal::Hiss);
@@ -673,4 +678,26 @@ fn a_microphone_that_brings_nothing_is_not_called_running() {
     stage.set_output(None);
     let (_router, reports) = stage.start(&stage.microphone, feed(true));
     assert_eq!(next(&reports), silent);
+}
+
+/// The microphone is the end of one cable, whose other end is the output, and feeds another cable.
+#[test]
+#[ignore = "needs virtual devices"]
+fn listening_never_goes_round_through_a_second_cable() {
+    let mut stage = Stage::new();
+    let own = stage.cable().clone();
+    let fed = Cable {
+        playback: stage.microphone.clone(),
+        recording: another_recording_device(&own.recording),
+        ..own.clone()
+    };
+    stage.microphone = own.recording.clone();
+    stage.write_settings(&Sound::new(None, false, -40.0, false, &[]));
+    stage.set_output(Some(&own.playback));
+    stage.places.cables = vec![fed, own.clone()];
+    let (_router, reports) = stage.start(&own.recording, feed(true));
+    let Routing::Failed { reason } = next(&reports) else {
+        panic!("listens to itself");
+    };
+    assert!(reason.ends_with(OUTPUT_IS_THIS_MICROPHONE), "{reason}");
 }

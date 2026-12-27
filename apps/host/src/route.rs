@@ -234,9 +234,7 @@ impl Supervisor {
 
     fn monitor(&mut self) -> Result<End, Problem> {
         let output = self.places.output().ok_or(OUTPUT_GONE)?;
-        let is_round = (self.places.cables().iter())
-            .any(|cable| cable.recording == self.microphone && cable.takes(&output));
-        if is_round {
+        if self.is_heard_by_microphone(&output) {
             return Err(OUTPUT_IS_THIS_MICROPHONE.into());
         }
         let way = Way {
@@ -394,6 +392,11 @@ impl Supervisor {
         cable.playback_ends().any(|id| self.places.is_output(id))
     }
 
+    fn is_heard_by_microphone(&self, output: &str) -> bool {
+        (self.places.cables().iter())
+            .any(|cable| cable.recording == self.microphone && cable.takes(output))
+    }
+
     /// Plays the sound on whatever the default output is now. The virtual microphone goes on
     /// without it when that fails.
     fn keep_audible(&mut self, second: &Handover, heard_on: &mut Option<String>) {
@@ -403,6 +406,7 @@ impl Supervisor {
             return;
         }
         let output = match &wanted {
+            Some(id) if self.is_heard_by_microphone(id) => Err(OUTPUT_IS_THIS_MICROPHONE.into()),
             Some(id) => Output::open(id).map_err(|error| listening(Trouble::from(&error))),
             None => Err(OUTPUT_GONE.into()),
         };
