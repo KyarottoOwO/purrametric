@@ -40,7 +40,6 @@ def mirror(incoming: Path, sources: Path) -> None:
 def environment(root: Path) -> dict[str, str]:
     return os.environ | {
         "PATH": f"{root}/bin:{Path.home()}/.cargo/bin:{os.environ['PATH']}",
-        "CARGO_TARGET_DIR": f"{root}/target",
         "CARGO_BUILD_TARGET": TARGET,
         "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER": "rust-lld",
         "CC_x86_64_pc_windows_msvc": "clang-cl",
@@ -50,6 +49,30 @@ def environment(root: Path) -> dict[str, str]:
         "CARGO_PROFILE_DEV_DEBUG": "false",
         "CARGO_PROFILE_DEV_STRIP": "debuginfo",
     }
+
+
+def crates_of(sources: Path, env: dict[str, str]) -> set[str]:
+    command = ["cargo", "metadata", "--no-deps", "--format-version=1"]
+    metadata = json.loads(subprocess.check_output(command, cwd=sources, env=env))
+    return {package["name"] for package in metadata["packages"]}
+
+
+def own_target(root: Path, copy: str, sources: Path, env: dict[str, str]) -> Path:
+    """Cargo names the crates of a workspace by their place in it, so copies that share a target
+    folder would get each other's results. A new one only takes over the finished dependencies of
+    the main copy, as hard links."""
+    target, main = root / "targets" / copy, root / "targets" / "main"
+    if not target.exists() and main.exists():
+        ours = crates_of(sources, env)
+
+        def not_shared(folder: str, names: list[str]) -> set[str]:
+            unwanted = ours if Path(folder).name == "build" else {"incremental"}
+            return unwanted & set(names)
+
+        new = target.with_name(f"{copy}.new-{os.getpid()}")
+        shutil.copytree(main, new, copy_function=os.link, ignore=not_shared)
+        new.rename(target)
+    return target
 
 
 def programs(messages: bytes, sources: Path, only_tests: bool) -> dict[Path, str]:
@@ -87,12 +110,14 @@ def main() -> int:
     sources.mkdir(parents=True, exist_ok=True)
     mirror(incoming, sources)
 
+    env = environment(root)
+    env["CARGO_TARGET_DIR"] = str(own_target(root, copy, sources, env))
     makes_programs = command[0] in ("build", "test")
     messages = ["--message-format=json-render-diagnostics"] if makes_programs else []
     result = subprocess.run(
         ["nice", "-n", "5", "cargo", *command, *messages],
         cwd=sources,
-        env=environment(root),
+        env=env,
         stdout=subprocess.PIPE if makes_programs else sys.stderr,
     )
     is_done = result.returncode == 0 and makes_programs
