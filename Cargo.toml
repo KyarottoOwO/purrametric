@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/TrippleAWap/purrametric"
+
+[workspace.dependencies]
+chain = { path = "crates/chain" }
+dsp = { path = "crates/dsp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+# For daily work: rebuilds only what changed, with light optimization.
+[profile.fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256
+opt-level = 1
+
+[profile.fast.package."*"]
+opt-level = 3
