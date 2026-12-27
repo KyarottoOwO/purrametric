@@ -103,10 +103,20 @@ impl Live {
     /// Takes the memory for a processor. False when another one of this process has it; one left
     /// by a process that is gone is taken over.
     pub fn claim(&self, number: u32, shape: LiveShape) -> bool {
-        let mine = u64::from(std::process::id()) << 32 | u64::from(number);
         let is_free = |owner: u64| owner == 0 || owner >> 32 != u64::from(std::process::id());
+        self.occupy(number, shape, is_free)
+    }
+
+    /// Takes the memory even from another processor of this process, which has stopped without
+    /// giving it back.
+    pub fn take_over(&self, number: u32, shape: LiveShape) {
+        self.occupy(number, shape, |_| true);
+    }
+
+    fn occupy(&self, number: u32, shape: LiveShape, may_take: impl Fn(u64) -> bool) -> bool {
+        let mine = owner_id(number);
         let taken = (self.memory.owner).try_update(AcqRel, Acquire, |owner| {
-            (is_free(owner) || owner == mine).then_some(mine)
+            (may_take(owner) || owner == mine).then_some(mine)
         });
         if taken.is_err() {
             return false;
@@ -119,9 +129,12 @@ impl Live {
         true
     }
 
+    pub fn is_claimed_by(&self, number: u32) -> bool {
+        self.memory.owner.load(Acquire) == owner_id(number)
+    }
+
     pub fn release(&self, number: u32) {
-        let mine = u64::from(std::process::id()) << 32 | u64::from(number);
-        let _ = (self.memory.owner).compare_exchange(mine, 0, AcqRel, Relaxed);
+        let _ = (self.memory.owner).compare_exchange(owner_id(number), 0, AcqRel, Relaxed);
     }
 
     pub fn is_in_use(&self) -> bool {
@@ -194,6 +207,10 @@ impl Live {
             Tap::After => &self.memory.after,
         }
     }
+}
+
+fn owner_id(number: u32) -> u64 {
+    u64::from(std::process::id()) << 32 | u64::from(number)
 }
 
 fn name(scope: Scope, device_key: &str, what: &str) -> String {
@@ -466,5 +483,7 @@ mod tests {
         assert!(!live.claim(2, shape));
         live.release(1);
         assert!(live.claim(2, shape));
+        live.take_over(3, shape);
+        assert!(live.is_claimed_by(3) && !live.is_claimed_by(2));
     }
 }

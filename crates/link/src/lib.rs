@@ -16,6 +16,10 @@ pub use live::{HOST_CHANNELS, Live, LiveShape, PluginReceive, PluginSend, Scope,
 pub use memory::{Event, Wait};
 pub use settings_file::SettingsFile;
 
+/// The COM class of the APO. The DLL answers to it, and setup writes it into the registry.
+pub const APO_CLASS: windows::core::GUID =
+    windows::core::GUID::from_u128(0xc3fb6114_9357_4c13_9a2a_a0bcb48e25db);
+
 /// The part of a device id that names its files and shared memory: the GUID at its end, or the
 /// whole id with only safe characters when it has none.
 pub fn device_key(device_id: &str) -> String {
