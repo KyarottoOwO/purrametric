@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0
+
+**Noise suppression**
+- There are two kinds now, next to its name. **Clear** is new and is what you get unless you choose
+  otherwise: it cuts less off your voice and removes more noise.
+- **Light** is the one from before. It needs less of the processor and delays the sound by about
+  20 ms instead of 60 ms.
+
+**Presets**
+- **Export** saves your equalizer as a file, for friends who use Purrametric, or for Equalizer APO
+  and other equalizers that read its files.
+- **Import** says which files it can read, and also reads the ones Purrametric exports.
+- An imported preset no longer replaces one of yours that has the same name.
+
+**Microphones**
+- **Hear yourself** is always there, also without a virtual microphone and while the microphone is
+  switched off in Purrametric.
+
+**Know first**
+- Windows may go on with the old noise suppression after the update. Restart your PC to be sure you
+  have the new one.
+- If you hear crackling with Clear on a slow PC, choose Light.
+
 ## 0.1.0
 
 The first release: noise suppression, an equalizer and VST plugins for any microphone, speaker or
