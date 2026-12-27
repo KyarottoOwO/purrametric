@@ -12,6 +12,10 @@ pub const HOST_CHANNELS: usize = 2;
 const RING_FRAMES: usize = 8192;
 const RING: usize = RING_FRAMES * HOST_CHANNELS;
 
+/// Changes with the meaning of anything in [`Layout`]. After an update the audio engine may go on
+/// with the old version for a while, and the two must not find each other then.
+const VERSION: u32 = 1;
+
 /// Positions wrap around at 2^64, which only lands in the same place of a ring this way.
 const _: () = assert!(RING_FRAMES.is_power_of_two() && TAP_FRAMES.is_power_of_two());
 
@@ -197,7 +201,7 @@ fn name(scope: Scope, device_key: &str, what: &str) -> String {
         Scope::System => "Global",
         Scope::Session => "Local",
     };
-    format!("{space}\\Purrametric-{device_key}-{what}")
+    format!("{space}\\Purrametric-{device_key}-{what}{VERSION}")
 }
 
 /// The audio engine's side of the exchange with the plugin host. It never waits: every block

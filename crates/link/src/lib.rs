@@ -26,6 +26,12 @@ pub fn device_key(device_id: &str) -> String {
         .collect()
 }
 
+/// Names the settings of a microphone's sound on its way to a virtual one. The ones under
+/// [`device_key`] are for the audio engine, which has to leave the sound alone then.
+pub fn virtual_key(device_id: &str) -> String {
+    device_key(device_id) + "-virtual"
+}
+
 #[cfg(test)]
 mod tests {
     use super::device_key;
