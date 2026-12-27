@@ -517,6 +517,11 @@ impl Drop for Rack {
     /// Saves everything and unloads the plugins.
     fn drop(&mut self) {
         self.rearrange(Vec::new());
+        // All of them before the first is unloaded, which can hang or crash.
+        for slot in &mut self.slots {
+            slot.close_editor();
+            slot.save(&self.shared);
+        }
         for slot in &mut self.slots {
             slot.unload(&self.shared);
         }
