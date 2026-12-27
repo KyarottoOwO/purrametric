@@ -427,6 +427,8 @@ impl Rack {
         self.switch_to(Vec::new());
         for slot in &mut self.slots {
             slot.drop_voice();
+            // Some plugins only refuse certain rates.
+            slot.has_failed = false;
         }
         self.sample_rate = sample_rate;
         self.start_missing();
