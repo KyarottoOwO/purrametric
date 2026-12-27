@@ -6,7 +6,7 @@ use chain::Flow;
 use link::Event;
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_POINTER, ERROR_NOT_FOUND};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_IN_USE,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_IN_USE,
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_EXCLUSIVE_MODE_ONLY, AUDCLNT_E_RESOURCES_INVALIDATED,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_NOPERSIST,
@@ -76,14 +76,19 @@ fn seconds(hns: u64) -> f64 {
     hns as f64 / HNS_PER_SECOND as f64
 }
 
+/// How long ago something was, by the clock of [`now`]. `None` when that can't be: some drivers
+/// don't fill in times, and what waited while the PC slept is hours old.
+fn age(at: u64) -> Option<f64> {
+    let age = now() - seconds(at);
+    (-0.001..1.0).contains(&age).then_some(age)
+}
+
 /// Sound that was just recorded.
 pub struct Packet<'a> {
     /// Interleaved stereo.
     pub sound: &'a [f32],
     /// When its first frame was recorded, by the clock of [`now`].
     pub recorded_at: f64,
-    /// Some sound before it got lost.
-    pub is_after_gap: bool,
 }
 
 pub struct Capture {
@@ -162,10 +167,12 @@ impl Capture {
                 } else {
                     std::slice::from_raw_parts(data.cast(), samples)
                 };
+                let is_time_known = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
+                let age = age(at).filter(|_| is_time_known);
+                let least_age = f64::from(frames) / f64::from(SAMPLE_RATE);
                 each(Packet {
                     sound,
-                    recorded_at: seconds(at),
-                    is_after_gap: flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
+                    recorded_at: now() - age.unwrap_or(least_age),
                 });
                 self.capture.ReleaseBuffer(frames)?;
             }
@@ -257,7 +264,7 @@ impl Playback {
             self.client.GetCurrentPadding()?
         };
         let rate = f64::from(SAMPLE_RATE);
-        let played = (position as f64 / self.clock_frequency + now() - seconds(at)) * rate;
+        let played = (position as f64 / self.clock_frequency + age(at).unwrap_or(0.0)) * rate;
         Ok(Queued {
             in_buffer,
             unheard: (position > 0).then_some(self.written as f64 - played),
@@ -333,5 +340,18 @@ fn stereo_float() -> WAVEFORMATEXTENSIBLE {
         },
         dwChannelMask: SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
         SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_that_cannot_be_are_not_believed() {
+        let ago = |seconds: f64| ((now() - seconds) * HNS_PER_SECOND as f64) as u64;
+        assert!((age(ago(0.02)).unwrap() - 0.02).abs() < 0.005);
+        assert_eq!(age(ago(5.0)), None);
+        assert_eq!(age(ago(-5.0)), None);
     }
 }
