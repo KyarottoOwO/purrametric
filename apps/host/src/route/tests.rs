@@ -504,6 +504,39 @@ fn starts_and_stops_with_the_app_and_follows_the_settings() {
     drop(app);
 }
 
+/// Uses the cable people would get, if there is one and nobody uses it.
+#[test]
+#[ignore = "plays into an installed virtual cable"]
+fn an_installed_cable_passes_the_sound_on() {
+    let mut stage = Stage::new();
+    let cables = devices::cables().unwrap();
+    let cable = cables.first().expect("needs a virtual cable").clone();
+    for end in cable.playback_ends().chain([cable.recording.as_str()]) {
+        let is_free = !devices::is_default_output(end) && !devices::is_used_by_others(end).unwrap();
+        assert!(is_free, "the cable is in use");
+    }
+    stage.places.cables = vec![cable.clone()];
+    stage.write_settings(&Sound::default());
+    let _signal = play_signal(&stage.microphone, Signal::Tone);
+    let (_source, before) = listen(&stage.microphone);
+    let (_target, after) = listen(&cable.recording);
+    let (router, reports) = stage.start(&stage.microphone, feed(true));
+    next(&reports);
+    sleep(Duration::from_secs(8));
+    let steady_from = now();
+    sleep(Duration::from_secs(12));
+    drop(router);
+    let (before, after) = (before.lock().unwrap(), after.lock().unwrap());
+    let ticks = after.ticks.iter().filter(|tick| **tick > steady_from);
+    for tick in ticks {
+        let from = before.ticks.iter().rev().find(|from| *from < tick);
+        println!("{:.1} ms", (tick - from.unwrap()) * 1e3);
+    }
+    let flaws = (after.flaws.iter()).filter(|at| **at > steady_from && **at < now() - 0.5);
+    println!("{} samples off", flaws.count());
+    assert!(after.ticks.iter().any(|tick| *tick > steady_from));
+}
+
 /// Steam's microphone garbles sound, because its two ends have different formats, but its clock
 /// and its packets are those of a device that records.
 #[test]
