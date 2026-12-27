@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- The minimize and maximize buttons work every time, and so does dragging the window by its top. They
+  often didn't react while a level meter was moving.
+
 ## 0.2.0
 
 **Noise suppression**
