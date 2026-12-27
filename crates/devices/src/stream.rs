@@ -197,6 +197,7 @@ pub struct Playback {
     render: IAudioRenderClient,
     clock: IAudioClock,
     clock_frequency: f64,
+    fetched: Event,
     buffer_frames: u32,
     written: u64,
 }
@@ -206,9 +207,12 @@ unsafe impl Send for Playback {}
 
 impl Playback {
     pub fn open(device_id: &str) -> Result<Playback> {
-        let client = open(device_id, 0)?;
-        // SAFETY: the client is initialized. Ducking has to be turned off before it starts.
+        let client = open(device_id, AUDCLNT_STREAMFLAGS_EVENTCALLBACK)?;
+        let fetched = Event::new().map_err(Error::from)?;
+        // SAFETY: the client is initialized. Ducking has to be turned off before it starts. The
+        // event is closed after the client, being the later field.
         unsafe {
+            client.SetEventHandle(fetched.raw())?;
             let session: IAudioSessionControl = client.GetService()?;
             let session: IAudioSessionControl2 = session.cast()?;
             session.SetDuckingPreference(true)?;
@@ -220,6 +224,7 @@ impl Playback {
                 clock,
                 buffer_frames: client.GetBufferSize()?,
                 client,
+                fetched,
                 written: 0,
             })
         }
@@ -227,8 +232,13 @@ impl Playback {
 
     /// What was written before is played first.
     pub fn start(&self) -> Result<()> {
-        // SAFETY: the client is initialized.
+        // SAFETY: the client is initialized and has its event.
         unsafe { self.client.Start() }
+    }
+
+    /// Set whenever Windows has just fetched some of what was written.
+    pub fn fetched(&self) -> &Event {
+        &self.fetched
     }
 
     /// How many frames Windows fetches at once.
