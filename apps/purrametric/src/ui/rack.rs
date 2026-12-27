@@ -27,7 +27,7 @@ use crate::ui::pickers::Pick;
 use crate::ui::settings::SettingsPage;
 use crate::ui::slider::{Slid, Slider};
 use crate::ui::text_input::{TextEvent, TextInput};
-use crate::ui::title_bar::{self, Title, title_bar};
+use crate::ui::title_bar::{Title, title_bar};
 use crate::ui::widgets::*;
 use crate::ui::wire::{GUTTER, Wire, wire};
 use crate::updates::Updates;
@@ -61,7 +61,6 @@ enum Menu {
 
 /// What stays the same while the meters move.
 struct Parts {
-    title: Entity<Part<Rack>>,
     device: Entity<Part<Rack>>,
     noise: Entity<Part<Rack>>,
     eq_head: Entity<Part<Rack>>,
@@ -74,7 +73,6 @@ struct Parts {
 impl Parts {
     fn new(cx: &mut Context<Rack>) -> Parts {
         Parts {
-            title: Part::new(cx, Rack::title_bar),
             device: Part::new(cx, Rack::device_module),
             noise: Part::new(cx, Rack::noise_module),
             eq_head: Part::new(cx, Rack::eq_head),
@@ -542,7 +540,7 @@ impl Rack {
 }
 
 impl Render for Rack {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let body = if self.is_in_settings {
             div()
@@ -571,7 +569,8 @@ impl Render for Rack {
             .line_height(relative(1.35))
             .text_color(p.text)
             .bg(p.background)
-            .child(kept(&self.parts.title, title_bar::HEIGHT))
+            // Not kept: GPUI forgets the window control areas of views it doesn't draw again.
+            .child(self.title_bar(window, cx))
             .child(self.problems(cx))
             .child(body)
             .children(self.remark(cx))
