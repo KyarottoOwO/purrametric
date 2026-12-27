@@ -4251,6 +4251,11 @@ dependencies = [
 [[package]]
 name = "setup"
 version = "0.1.0"
+dependencies = [
+ "devices",
+ "link",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "sha1_smol"

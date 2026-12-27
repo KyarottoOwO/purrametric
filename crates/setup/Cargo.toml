@@ -6,3 +6,6 @@ license.workspace = true
 publish = false
 
 [dependencies]
+devices.workspace = true
+link.workspace = true
+windows.workspace = true
