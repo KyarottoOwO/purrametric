@@ -37,7 +37,8 @@ const MICROPHONE_GONE: &str = "The microphone isn't connected. This goes on as s
 const MICROPHONE_TAKEN: &str = "Another app has the microphone all to itself. Close that app to \
     go on.";
 const MICROPHONE_FORBIDDEN: &str = "Windows doesn't let apps use the microphone. Turn on \
-    \"Let desktop apps access your microphone\" in Settings, under Privacy & security, Microphone.";
+    \"Microphone access\" and \"Let desktop apps access your microphone\" in Settings, under \
+    Privacy & security, Microphone.";
 const MICROPHONE_SILENT: &str = "No sound comes from the microphone. Try to unplug it and plug it \
     in again.";
 const OUTPUT_GONE: &str = "There is nothing to hear yourself on. Connect speakers or headphones.";
