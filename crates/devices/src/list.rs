@@ -7,7 +7,8 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, DigitalAudioDisplayDevice, EndpointFormFactor, Headphones, Headset,
     IMMDevice, IMMDeviceEnumerator, IMMEndpoint, LineLevel, MMDeviceEnumerator, Microphone,
-    PKEY_AudioEndpoint_FormFactor, SPDIF, eCapture, eCommunications, eConsole, eRender,
+    PKEY_AudioEndpoint_FormFactor, SPDIF, eCapture, eCommunications, eConsole, eMultimedia,
+    eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToStringAlloc};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
@@ -95,6 +96,20 @@ pub fn default_device(flow: Flow) -> Option<String> {
     }
 }
 
+/// Whether some of the PC's sound goes to this device by itself. There is a default for calls next
+/// to the one for everything else.
+pub fn is_default_output(device_id: &str) -> bool {
+    [eConsole, eMultimedia, eCommunications].iter().any(|role| {
+        // SAFETY: COM calls on interfaces that live through them.
+        let default = unsafe {
+            enumerator()
+                .and_then(|enumerator| enumerator.GetDefaultAudioEndpoint(eRender, *role))
+                .and_then(|device| id_of(&device))
+        };
+        default.is_ok_and(|id| id == device_id)
+    })
+}
+
 /// # Safety
 /// COM must be running on this thread.
 pub(crate) unsafe fn id_of(device: &IMMDevice) -> Result<String> {
@@ -104,7 +119,7 @@ pub(crate) unsafe fn id_of(device: &IMMDevice) -> Result<String> {
 
 /// # Safety
 /// `text` must be null or come from the COM allocator, and isn't used afterwards.
-unsafe fn take_text(text: PWSTR) -> String {
+pub(crate) unsafe fn take_text(text: PWSTR) -> String {
     if text.is_null() {
         return String::new();
     }
@@ -123,22 +138,33 @@ unsafe fn describe(device: &IMMDevice, flow: Flow, default_id: &str) -> Result<D
     unsafe {
         let id = id_of(device)?;
         let store = device.OpenPropertyStore(STGM_READ)?;
-        let name = text(&store, &PKEY_Device_FriendlyName);
         let hardware = text(&store, &PKEY_DeviceInterface_FriendlyName);
         let form = number(&store, &PKEY_AudioEndpoint_FormFactor);
         Ok(Device {
             is_default: id == default_id,
-            name: if name.is_empty() {
-                text(&store, &PKEY_Device_DeviceDesc)
-            } else {
-                name
-            },
+            name: friendly_name(&store),
             hardware,
             flow,
             kind: kind(flow, form),
             container: text(&store, &PKEY_Device_ContainerId),
             id,
         })
+    }
+}
+
+/// The name people know a device by, such as "Microphone (USB Audio Device)".
+///
+/// # Safety
+/// COM must be running on this thread.
+pub(crate) unsafe fn friendly_name(store: &IPropertyStore) -> String {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let name = text(store, &PKEY_Device_FriendlyName);
+        if name.is_empty() {
+            text(store, &PKEY_Device_DeviceDesc)
+        } else {
+            name
+        }
     }
 }
 
@@ -157,7 +183,9 @@ fn kind(flow: Flow, form: Option<u32>) -> Kind {
     }
 }
 
-unsafe fn text(store: &IPropertyStore, key: &PROPERTYKEY) -> String {
+/// # Safety
+/// COM must be running on this thread.
+pub(crate) unsafe fn text(store: &IPropertyStore, key: &PROPERTYKEY) -> String {
     // SAFETY: the value lives through the conversion, which allocates its own text.
     unsafe {
         let Ok(value) = store.GetValue(key) else {

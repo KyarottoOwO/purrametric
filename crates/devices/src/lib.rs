@@ -1,5 +1,6 @@
 //! The PC's audio devices: which there are, when that changes, and sound from and to them.
 
+mod adapter;
 mod cables;
 mod com;
 mod list;
@@ -10,7 +11,7 @@ mod watch;
 
 pub use cables::{Cable, cables};
 pub use com::Com;
-pub use list::{Device, Kind, default_device, flow_of, is_active, list};
+pub use list::{Device, Kind, default_device, flow_of, is_active, is_default_output, list};
 pub use listen::Listen;
 pub use sessions::is_used_by_others;
 pub use watch::Watch;
