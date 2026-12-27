@@ -236,6 +236,8 @@ fn name(scope: Scope, device_key: &str, what: &str) -> String {
 pub struct PluginSend {
     /// The longest block, which is how far answers lag behind.
     delay: u64,
+    /// The first frame this host got. Nothing before it has an answer.
+    began: Option<u64>,
     missed: u32,
     came_from: Source,
     last: [f32; HOST_CHANNELS],
@@ -256,6 +258,7 @@ impl PluginSend {
         const FADE_SECONDS: f64 = 0.004;
         PluginSend {
             delay: max_frames.min(RING_FRAMES / 4) as u64,
+            began: None,
             missed: 0,
             came_from: Source::Straight,
             last: [0.0; HOST_CHANNELS],
@@ -271,12 +274,14 @@ impl PluginSend {
         let frames = (interleaved.len() / channels) as u64;
         let has_host = wanted && memory.host_is_here.load(Acquire) == 1;
         if !has_host || frames > self.delay {
+            self.began = None;
             self.missed = 0;
             self.finish(Source::Straight, interleaved, channels);
             return;
         }
 
         let sent = memory.sent.load(Relaxed);
+        let began = *self.began.get_or_insert(sent);
         for (i, frame) in interleaved.chunks_exact(channels).enumerate() {
             let at = (sent as usize + i) % RING_FRAMES * HOST_CHANNELS;
             memory.to_host[at].store(frame[0].to_bits(), Relaxed);
@@ -286,8 +291,11 @@ impl PluginSend {
         memory.sent.store(sent, Release);
         live.wake.set();
 
-        // Before the first answer this lies below zero, where the rings still hold silence.
         let start = sent.wrapping_sub(frames + self.delay);
+        if (start.wrapping_sub(began) as i64) < 0 {
+            self.finish(Source::Straight, interleaved, channels);
+            return;
+        }
         let end = start.wrapping_add(frames);
         let is_answered = memory.done.load(Acquire).wrapping_sub(end) as i64 >= 0;
         let (ring, source) = if is_answered {
@@ -344,7 +352,16 @@ impl<'a> PluginReceive<'a> {
     pub fn start(live: &'a Live, latency: u32) -> PluginReceive<'a> {
         let memory = &*live.memory;
         let position = memory.sent.load(Acquire);
-        memory.done.store(position, Relaxed);
+        // What the host before this one left unanswered goes back as it came.
+        let unanswered = position.wrapping_sub(memory.done.load(Relaxed));
+        for back in 1..=unanswered.min(RING_FRAMES as u64 / 2) {
+            let at = position.wrapping_sub(back) as usize % RING_FRAMES * HOST_CHANNELS;
+            for channel in 0..HOST_CHANNELS {
+                let sample = memory.to_host[at + channel].load(Relaxed);
+                memory.from_host[at + channel].store(sample, Relaxed);
+            }
+        }
+        memory.done.store(position, Release);
         memory.late.store(0, Relaxed);
         memory.host_latency.store(latency, Relaxed);
         memory.host_is_here.store(1, Release);
@@ -453,6 +470,28 @@ mod tests {
             }
         }
         assert!(live.late_answers() <= 1);
+    }
+
+    #[test]
+    fn a_new_host_takes_over_without_stale_sound() {
+        let live = live("takeover");
+        let mut send = PluginSend::new(FRAMES, 48_000.0);
+        let mut run = |host: Option<&mut PluginReceive>| {
+            let mut sound = vec![0.5; FRAMES * 2];
+            send.process(&live, true, &mut sound, 2);
+            host.into_iter().for_each(|host| answer_all(host, 1.0));
+            let worst = sound.iter().map(|s| (s - 0.5).abs()).fold(0.0, f32::max);
+            assert!(worst < 1e-3, "off by {worst}");
+        };
+        run(None);
+        run(None);
+        for _ in 0..3 {
+            let mut host = PluginReceive::start(&live, 0);
+            for _ in 0..5 {
+                run(Some(&mut host));
+            }
+            run(None);
+        }
     }
 
     #[test]

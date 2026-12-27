@@ -18,6 +18,7 @@ use windows::Win32::System::Memory::{
     MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READONLY, PAGE_READWRITE,
     UnmapViewOfFile,
 };
+use windows::Win32::System::SystemServices::MAXIMUM_WAIT_OBJECTS;
 use windows::Win32::System::Threading::{
     CREATE_EVENT, CreateEventExW, CreateEventW, EVENT_MODIFY_STATE, INFINITE,
     SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -219,10 +220,15 @@ impl Event {
 
     /// Waits until one of up to 64 events is set, or for ever without a timeout.
     pub fn wait_any(events: &[&Event], timeout_ms: Option<u32>) -> io::Result<Wait> {
-        let handles: Vec<HANDLE> = events.iter().map(|event| event.0.0).collect();
+        // Audio threads wait here, so this doesn't allocate.
+        let mut handles = [HANDLE::default(); MAXIMUM_WAIT_OBJECTS as usize];
+        for (handle, event) in handles.iter_mut().zip(events) {
+            *handle = event.0.0;
+        }
+        let handles = &handles[..events.len()];
         // SAFETY: all handles are valid for the call.
         let result =
-            unsafe { WaitForMultipleObjects(&handles, false, timeout_ms.unwrap_or(INFINITE)) };
+            unsafe { WaitForMultipleObjects(handles, false, timeout_ms.unwrap_or(INFINITE)) };
         if result == WAIT_TIMEOUT {
             return Ok(Wait::TimedOut);
         }
