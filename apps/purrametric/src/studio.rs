@@ -680,6 +680,8 @@ impl Studio {
     }
 
     pub fn set_monitoring(&mut self, is_on: bool, cx: &mut Context<Self>) {
+        // Hosts only run for devices that have settings.
+        self.edit(cx, |_| ());
         if let Some(device) = self.settings.selected.clone() {
             self.hosts.set_monitored(is_on.then_some(device));
             self.sync_hosts();

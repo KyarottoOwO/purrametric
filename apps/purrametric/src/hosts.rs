@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chain::message::{Report, Request, Routing, read_line, write_line};
-use chain::{DeviceSettings, Flow};
+use chain::{DeviceSettings, Flow, Route};
 use futures::channel::mpsc::UnboundedSender;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -157,12 +157,18 @@ impl Hosts {
         let feeds_virtual_mic = chain.route.to_virtual_mic && settings.flow == Flow::Recording;
         let has_plugins = chain.plugins.iter().any(|plugin| plugin.enabled);
         let is_monitored = self.is_monitored(device);
-        let has_work = feeds_virtual_mic || has_plugins || is_monitored;
-        (chain.enabled && has_work).then(|| Request::Run {
+        // People can listen to a device that is off too, and then hear it as it is.
+        let (plugins, route) = if chain.enabled {
+            (chain.plugins.clone(), chain.route.clone())
+        } else {
+            (Vec::new(), Route::default())
+        };
+        let has_work = chain.enabled && (feeds_virtual_mic || has_plugins);
+        (has_work || is_monitored).then(|| Request::Run {
             device: device.to_owned(),
             flow: settings.flow,
-            plugins: chain.plugins.clone(),
-            route: chain.route.clone(),
+            plugins,
+            route,
             monitor: is_monitored,
         })
     }

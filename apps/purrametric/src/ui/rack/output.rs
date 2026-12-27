@@ -17,8 +17,7 @@ const VIRTUAL_CABLE_SITE: &str = "https://vb-audio.com/Cable/";
 
 impl Rack {
     pub(super) fn output(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_virtual =
-            self.is_microphone(cx) && self.studio.read(cx).chain().route.to_virtual_mic;
+        let is_microphone = self.is_microphone(cx);
         div()
             .relative()
             .flex_none()
@@ -34,7 +33,9 @@ impl Rack {
                     .items_center()
                     .child(self.output_meter.clone()),
             )
-            .when(is_virtual, |output| output.child(self.virtual_mic_row(cx)))
+            .when(is_microphone, |output| {
+                output.child(self.microphone_row(cx))
+            })
     }
 
     fn is_microphone(&self, cx: &App) -> bool {
@@ -112,24 +113,39 @@ impl Rack {
             .into_any_element()
     }
 
-    fn virtual_mic_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Where the processed microphone can be heard.
+    fn microphone_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let studio = self.studio.read(cx);
         let device = studio.settings.selected.clone().unwrap_or_default();
         let is_monitored = studio.hosts.is_monitored(&device);
-        let name = actions::virtual_mic_name(studio);
-        let (text, color) = match (studio.hosts.routing(&device), name) {
+        let is_virtual = studio.chain().route.to_virtual_mic;
+        let is_on = studio.is_on(&device);
+        let routing = (studio.hosts.routing(&device)).filter(|_| is_monitored || is_virtual);
+        let (text, color) = match (routing, is_virtual && is_on) {
             (Some(Routing::Failed { reason }), _) => (reason.clone(), p.bad),
-            (_, Some(name)) => (
-                format!("In Discord, OBS and so on, pick “{name}” as the microphone."),
+            (_, false) if is_monitored => (
+                "You hear this microphone now. Wear headphones, or it hears itself and howls."
+                    .to_owned(),
                 p.muted,
             ),
-            (_, None) => (
-                "The virtual cable this went to is gone. Turn the virtual mic off and on to pick \
-                 another one."
-                    .to_owned(),
-                p.bad,
+            (_, false) if is_on => (
+                "Every app gets this sound from your normal microphone.".to_owned(),
+                p.muted,
             ),
+            (_, false) => (String::new(), p.muted),
+            (_, true) => match actions::virtual_mic_name(studio) {
+                Some(name) => (
+                    format!("In Discord, OBS and so on, pick “{name}” as the microphone."),
+                    p.muted,
+                ),
+                None => (
+                    "The virtual cable this went to is gone. Turn the virtual mic off and on to \
+                     pick another one."
+                        .to_owned(),
+                    p.bad,
+                ),
+            },
         };
         div()
             .flex()
