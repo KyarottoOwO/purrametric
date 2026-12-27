@@ -114,7 +114,6 @@ Name: "startwithwindows"; Description: "{cm:AutoStartProgram,{#App}}"; Check: Is
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked; Check: IsFirstInstall
 
 [Dirs]
-Name: "{commonappdata}\{#App}"
 ; The app writes here what the audio engine, which runs as another account, should do.
 Name: "{commonappdata}\{#App}\devices"; Permissions: users-modify
 
@@ -332,6 +331,29 @@ begin
     and RenameFile(Target + '.new', Target);
 end;
 
+// Anybody may make folders in ProgramData. Whoever made this one would own it, and could point the
+// log, which an administrator's process writes, at any other file.
+function SecureSharedFolder: Boolean;
+var
+  Folder: String;
+  Code: Integer;
+begin
+  Folder := ExpandConstant('{commonappdata}\{#App}');
+  if not IsFirstInstall and DirExists(Folder) then begin
+    Result := True;
+    exit;
+  end;
+  DelTree(Folder, True, True, True);
+  // System and administrators may do everything, all others may read.
+  Result := CreateDir(Folder)
+    and Exec(ExpandConstant('{sys}\icacls.exe'), '"' + Folder + '" /inheritance:r /grant:r'
+      + ' *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX', '', SW_HIDE,
+      ewWaitUntilTerminated, Code)
+    and (Code = 0);
+  if not Result then
+    Log(Folder + ' could not be made safe');
+end;
+
 // Installing
 
 function InitializeSetup: Boolean;
@@ -394,7 +416,7 @@ begin
     KeepOldPrograms;
     ExtractTemporaryFile('{#HostExe}');
     Stage := stAudioPartReplaced;
-    if not PlaceAudioDll then
+    if not SecureSharedFolder or not PlaceAudioDll then
       Result := CustomMessage('CopyFailed')
     else if not RegisterAudioPart(ExpandConstant('{tmp}\{#HostExe}'),
       AudioDll('{#AppVersion}'), Reason) then

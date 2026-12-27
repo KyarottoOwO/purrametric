@@ -120,6 +120,11 @@ $rights = (Get-Acl "$shared\devices").Access | Where-Object {
     $_.IdentityReference -eq 'BUILTIN\Users' -and $_.FileSystemRights -match 'Modify'
 }
 Assert $rights 'everyone may write what the audio part should do'
+$otherRights = (Get-Acl $shared).Access | Where-Object {
+    $_.IdentityReference -notin 'BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM' -and
+    $_.FileSystemRights -notin 'ReadAndExecute', 'ReadAndExecute, Synchronize'
+}
+Assert (-not $otherRights) 'only administrators may change the folder around it'
 
 Write-Host 'Update while the app runs and the audio part is loaded'
 Remove-ItemProperty $runKey Purrametric
