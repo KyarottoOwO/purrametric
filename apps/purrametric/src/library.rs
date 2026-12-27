@@ -1,6 +1,6 @@
 use std::io::{self, BufReader};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use chain::message::{FoundPlugin, ScanReport, read_line};
@@ -12,6 +12,7 @@ use crate::hosts::host_program;
 use crate::studio::Studio;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MOST_REASONS: usize = 3;
 
 /// The plugins on this PC, found by the plugin host so that a broken one can't take us down.
 pub struct Library {
@@ -45,14 +46,21 @@ impl Library {
         self.is_searching = true;
         cx.notify();
         let folders = self.studio.read(cx).settings.plugin_folders.clone();
-        let (found, mut finds) = unbounded();
+        let (reported, mut reports) = unbounded();
         let search = (cx.background_executor()).spawn(async move {
-            search(&folders, again, &found).map_err(|error| error.to_string())
+            search(&folders, again, &reported).map_err(|error| error.to_string())
         });
         cx.spawn(async move |this, cx| {
             let mut plugins = Vec::new();
-            while let Some(plugin) = finds.next().await {
-                plugins.push(plugin);
+            let mut skipped = Vec::new();
+            while let Some(report) = reports.next().await {
+                match report {
+                    ScanReport::Found(plugin) => plugins.push(plugin),
+                    ScanReport::Skipped { path, reason } => {
+                        skipped.push((path, reason));
+                        continue;
+                    }
+                }
                 let shown = this.update(cx, |this, cx| {
                     if !again {
                         this.show(plugins.clone());
@@ -67,6 +75,12 @@ impl Library {
             let _ = this.update(cx, |this, cx| {
                 this.is_searching = false;
                 this.show(plugins);
+                if again && !skipped.is_empty() {
+                    this.studio.update(cx, |studio, cx| {
+                        studio.warn(describe(&skipped));
+                        cx.notify();
+                    });
+                }
                 if let Err(problem) = result {
                     this.studio.update(cx, |studio, cx| {
                         studio.warn(format!("Looking for plugins didn't work: {problem}"));
@@ -85,10 +99,27 @@ impl Library {
     }
 }
 
+/// Tells the user why plugins they may be looking for aren't in the list.
+fn describe(skipped: &[(PathBuf, String)]) -> String {
+    let mut text = match skipped.len() {
+        1 => "One plugin can't be used.".to_owned(),
+        count => format!("{count} plugins can't be used."),
+    };
+    for (path, reason) in skipped.iter().take(MOST_REASONS) {
+        let name = path.file_name().map(Path::new).unwrap_or(path);
+        text.push_str(&format!("\n{}: {reason}", name.display()));
+    }
+    let untold = skipped.len().saturating_sub(MOST_REASONS);
+    if untold > 0 {
+        text.push_str(&format!("\nAnd {untold} more."));
+    }
+    text
+}
+
 fn search(
     folders: &[PathBuf],
     again: bool,
-    found: &UnboundedSender<FoundPlugin>,
+    reported: &UnboundedSender<ScanReport>,
 ) -> io::Result<()> {
     let mut command = Command::new(host_program()?);
     command.arg("scan");
@@ -104,9 +135,7 @@ fn search(
         .spawn()?;
     let mut reports = BufReader::new(child.stdout.take().expect("stdout was asked for"));
     while let Some(report) = read_line(&mut reports) {
-        if let ScanReport::Found(plugin) = report
-            && found.unbounded_send(plugin).is_err()
-        {
+        if reported.unbounded_send(report).is_err() {
             child.kill()?;
         }
     }
