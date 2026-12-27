@@ -278,7 +278,7 @@ impl Section {
     }
 
     /// The squared magnitude at `tan(pi * f / sample_rate)`.
-    fn power_at(&self, warped: f64) -> f64 {
+    pub fn power_at(&self, warped: f64) -> f64 {
         let w = warped / self.g;
         let (re, im) = (1.0 - w * w, self.k * w);
         let (num_re, num_im) = (self.m0 * re + self.m2, self.m0 * im + self.m1 * w);
