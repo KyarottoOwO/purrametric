@@ -5,7 +5,13 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["vst2"]
+vst2 = []
+
 [dependencies]
+anyhow.workspace = true
 chain.workspace = true
+vst3 = "0.3.0"
 windows.workspace = true
 windows-core.workspace = true
