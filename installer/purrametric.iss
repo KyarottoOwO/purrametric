@@ -62,6 +62,7 @@ SetupMutex=Global\{#App}.Setup
 AllowCancelDuringInstall=no
 CloseApplications=force
 RestartApplications=no
+RestartIfNeededByRun=no
 
 [Languages]
 Name: "English"; MessagesFile: "compiler:Default.isl"
