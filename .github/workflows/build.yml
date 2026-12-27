@@ -1,0 +1,81 @@
+# Builds the programs and the installers, and installs, updates and uninstalls them for real.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      uses-cache:
+        description: A release starts from nothing, so that nobody can slip something into it.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: python3 tools/release/third_party.py dist/THIRD-PARTY.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licences
+          path: dist/THIRD-PARTY.md
+          if-no-files-found: error
+
+  installer:
+    needs: licences
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
+    name: installer (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.uses-cache
+        with:
+          save-if: ${{ github.ref_name == github.event.repository.default_branch }}
+      - run: cargo build --release --locked -p purrametric -p purrametric-host -p purrametric-apo
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          New-Item programs -ItemType Directory | Out-Null
+          Copy-Item target/release/purrametric.exe, target/release/purrametric-host.exe, target/release/purrametric_apo.dll programs
+          $iscc = ./tools/release/get-inno-setup.ps1 -Folder "$env:RUNNER_TEMP\inno-setup"
+          $setup = ./tools/release/package.ps1 -Arch $env:ARCH -Programs programs -ThirdParty licences/THIRD-PARTY.md -Iscc $iscc
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+          "SETUP=$setup" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-${{ matrix.arch }}
+          path: dist/*-setup.exe
+          if-no-files-found: error
+      - name: Install, update and uninstall
+        timeout-minutes: 20
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./tools/release/smoke-test.ps1 -Setup $env:SETUP -Arch $env:ARCH -Programs programs -ThirdParty licences/THIRD-PARTY.md -Iscc $env:ISCC
