@@ -164,7 +164,6 @@ impl Theme {
 pub struct Settings {
     pub theme: Theme,
     pub check_for_updates: bool,
-    pub start_with_windows: bool,
     pub show_sliders: bool,
     /// The id of the device the window last showed.
     pub selected: Option<String>,
@@ -178,7 +177,6 @@ impl Default for Settings {
         Settings {
             theme: Theme::default(),
             check_for_updates: true,
-            start_with_windows: true,
             show_sliders: false,
             selected: None,
             plugin_folders: Vec::new(),

@@ -1,6 +1,7 @@
 //! What a device's processing chain is made of, how it is stored, and what its EQ curve looks like.
 
 pub mod filter;
+pub mod message;
 mod model;
 pub mod presets;
 pub mod store;
