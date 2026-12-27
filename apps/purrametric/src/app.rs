@@ -131,6 +131,7 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
     #[cfg(feature = "demo")]
     let start = Start {
         in_tray: start.in_tray || crate::demo::has("popup"),
+        update_problem: None,
     };
     #[cfg(feature = "demo")]
     if crate::demo::has("popup") {

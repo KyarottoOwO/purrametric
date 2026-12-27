@@ -213,6 +213,7 @@ pub fn hardware() -> Hardware {
         playback: "cable".into(),
         recording: "cable output".into(),
         microphone_name: "CABLE Output (VB-Audio Virtual Cable)".into(),
+        other_playback: Vec::new(),
     };
     let neighbour = (MICROPHONE.to_owned(), "Equalizer APO");
     Hardware {
