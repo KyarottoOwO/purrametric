@@ -7,11 +7,14 @@ use std::time::{Duration, Instant};
 
 use chain::message::{Report, Request};
 use chain::{Chain, DeviceSettings, Eq, Flow, Plugin, Preset, Settings, Theme, presets, store};
-use devices::Device;
+use devices::{Cable, Device};
 use dsp::Sound;
+use futures::channel::mpsc::UnboundedSender;
 use gpui::{prelude::*, *};
 use link::SettingsFile;
+use setup::State;
 
+use crate::app::AppEvent;
 use crate::hosts::{Hosts, PluginState};
 use crate::theme;
 
@@ -32,13 +35,25 @@ struct Step {
     chain: Chain,
 }
 
+/// What this PC has, which takes a moment to find out.
+#[derive(Default)]
+pub struct Hardware {
+    pub devices: Vec<Device>,
+    pub cables: Vec<Cable>,
+    /// The devices whose sound goes through the audio engine's part of Purrametric.
+    pub attached: HashMap<String, State>,
+}
+
 pub struct Studio {
     pub settings: Settings,
     pub own_presets: Vec<Preset>,
     pub built_in_presets: Vec<Preset>,
     pub devices: Vec<Device>,
+    pub cables: Vec<Cable>,
+    attached: HashMap<String, State>,
     pub notices: Vec<Notice>,
     pub hosts: Hosts,
+    events: UnboundedSender<AppEvent>,
     files: HashMap<String, SettingsFile>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -47,7 +62,7 @@ pub struct Studio {
 }
 
 impl Studio {
-    pub fn new(hosts: Hosts, cx: &mut Context<Self>) -> Studio {
+    pub fn new(hosts: Hosts, events: UnboundedSender<AppEvent>, cx: &mut Context<Self>) -> Studio {
         let (settings, problem) = store::load_settings();
         #[cfg(feature = "demo")]
         let settings = crate::demo::settings();
@@ -57,8 +72,11 @@ impl Studio {
             own_presets: store::load_presets(),
             built_in_presets: presets::built_in(),
             devices: Vec::new(),
+            cables: Vec::new(),
+            attached: HashMap::new(),
             notices: Vec::new(),
             hosts,
+            events,
             files: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -98,9 +116,16 @@ impl Studio {
 
     // Devices
 
-    pub fn set_devices(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
+    /// Looks at the devices again, after changing something about them.
+    pub fn look_again(&self) {
+        let _ = self.events.unbounded_send(AppEvent::DevicesChanged);
+    }
+
+    pub fn set_hardware(&mut self, hardware: Hardware, cx: &mut Context<Self>) {
         let is_first_time = self.devices.is_empty();
-        self.devices = devices;
+        self.devices = hardware.devices;
+        self.cables = hardware.cables;
+        self.attached = hardware.attached;
         let is_known = |id: &String| self.devices.iter().any(|device| device.id == *id);
         if !self.settings.selected.as_ref().is_some_and(is_known) {
             let choice = self.first_choice();
@@ -133,6 +158,24 @@ impl Studio {
             .or_else(|| self.devices.iter().find(is_default_of(Flow::Playback)))
             .or(self.devices.first())
             .map(|device| device.id.clone())
+    }
+
+    pub fn setup_state(&self, device: &str) -> State {
+        self.attached
+            .get(device)
+            .copied()
+            .unwrap_or(State::Detached)
+    }
+
+    /// The virtual cable a microphone's sound goes into, or would go into.
+    pub fn cable_for(&self, device: &str) -> Option<&Cable> {
+        let wanted = self.chain_of(device).and_then(|it| it.route.cable.as_ref());
+        // A cable's own microphone can't feed it: the sound would go round and round.
+        let mut usable = (self.cables.iter()).filter(|cable| cable.recording != device);
+        match wanted {
+            Some(id) => usable.find(|cable| cable.playback == *id),
+            None => usable.next(),
+        }
     }
 
     pub fn selected(&self) -> Option<&Device> {
@@ -404,13 +447,15 @@ impl Studio {
         let Some(device) = self.settings.devices.get(id) else {
             return;
         };
+        let sound = Sound::of(&device.chain);
         // With a virtual microphone the host does it all, and the real one stays as it is.
-        let sound = if device.chain.route.to_virtual_mic && device.flow == Flow::Recording {
-            Sound::default()
+        let written = if device.chain.route.to_virtual_mic && device.flow == Flow::Recording {
+            self.write_sound(link::device_key(id), &Sound::default())
+                .and_then(|()| self.write_sound(link::virtual_key(id), &sound))
         } else {
-            Sound::of(&device.chain)
+            self.write_sound(link::device_key(id), &sound)
         };
-        if let Err(error) = self.write_sound(id, &sound) {
+        if let Err(error) = written {
             self.warn(format!(
                 "The sound settings couldn't be handed over: {error}"
             ));
@@ -418,8 +463,7 @@ impl Studio {
         self.sync_hosts();
     }
 
-    fn write_sound(&mut self, id: &str, sound: &Sound) -> io::Result<()> {
-        let key = link::device_key(id);
+    fn write_sound(&mut self, key: String, sound: &Sound) -> io::Result<()> {
         let file = match self.files.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {

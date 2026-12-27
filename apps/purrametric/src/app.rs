@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chain::message::Report;
 use chain::{Flow, Settings};
-use devices::{Com, Device, Watch};
+use devices::{Com, Watch};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{prelude::*, *};
@@ -15,7 +15,7 @@ use tray_icon::TrayIcon;
 use crate::hosts::Hosts;
 use crate::library::Library;
 use crate::monitor::{Monitor, Source};
-use crate::studio::Studio;
+use crate::studio::{Hardware, Studio};
 use crate::ui::popup::{self, Popup};
 use crate::ui::rack::{self, Rack};
 use crate::ui::settings::SettingsPage;
@@ -97,7 +97,7 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
     });
 
     let hosts = Hosts::new(events.clone())?;
-    let studio = cx.new(|cx| Studio::new(hosts, cx));
+    let studio = cx.new(|cx| Studio::new(hosts, events.clone(), cx));
     let library = cx.new(|_| Library::new(studio.clone()));
     let updates = Updates::start(studio.clone(), events.clone(), cx);
     let settings =
@@ -182,9 +182,9 @@ impl Desk {
                 self.rest(cx).await?;
             }
             AppEvent::DevicesChanged => {
-                let devices = cx.background_executor().spawn(async { list_devices() });
-                let devices = devices.await?;
-                (self.studio).update(cx, |studio, cx| studio.set_devices(devices, cx));
+                let search = cx.background_executor().spawn(async { find_hardware() });
+                let hardware = search.await?;
+                (self.studio).update(cx, |studio, cx| studio.set_hardware(hardware, cx));
             }
             AppEvent::HostReport {
                 device,
@@ -292,14 +292,24 @@ impl Desk {
 }
 
 #[cfg(not(feature = "demo"))]
-fn list_devices() -> Result<Vec<Device>> {
+fn find_hardware() -> Result<Hardware> {
     let _com = Com::start();
-    Ok(devices::list()?)
+    let devices = devices::list()?;
+    let attached = devices.iter().map(|device| {
+        let id = device.id.clone();
+        let state = setup::state(&id);
+        (id, state)
+    });
+    Ok(Hardware {
+        attached: attached.collect(),
+        cables: devices::cables()?,
+        devices,
+    })
 }
 
 #[cfg(feature = "demo")]
-fn list_devices() -> Result<Vec<Device>> {
-    Ok(crate::demo::devices())
+fn find_hardware() -> Result<Hardware> {
+    Ok(crate::demo::hardware())
 }
 
 fn can_show_windows(cx: &App) -> bool {
@@ -336,14 +346,10 @@ pub fn source_of(studio: &Studio) -> Option<Source> {
         });
     }
     // The host only opens the real microphone while something records from the virtual one.
-    let cables = devices::cables(&studio.devices);
-    let wanted = chain.route.cable.as_ref();
-    let cable = (cables.iter())
-        .find(|cable| wanted.is_none_or(|id| *id == cable.playback))
-        .map(|cable| cable.recording.clone());
+    let cable = studio.cable_for(&device.id);
     Some(Source {
         scope: Scope::Session,
         device: device.id.clone(),
-        listen_to: cable,
+        listen_to: cable.map(|cable| cable.recording.clone()),
     })
 }

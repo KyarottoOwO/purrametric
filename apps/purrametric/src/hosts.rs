@@ -111,12 +111,14 @@ impl Hosts {
         let chain = &settings.chain;
         let feeds_virtual_mic = chain.route.to_virtual_mic && settings.flow == Flow::Recording;
         let has_plugins = chain.plugins.iter().any(|plugin| plugin.enabled);
-        (chain.enabled && (feeds_virtual_mic || has_plugins)).then(|| Request::Run {
+        let is_monitored = self.is_monitored(device);
+        let has_work = feeds_virtual_mic || has_plugins || is_monitored;
+        (chain.enabled && has_work).then(|| Request::Run {
             device: device.to_owned(),
             flow: settings.flow,
             plugins: chain.plugins.clone(),
             route: chain.route.clone(),
-            monitor: self.is_monitored(device),
+            monitor: is_monitored,
         })
     }
 

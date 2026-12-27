@@ -44,7 +44,7 @@ impl SettingsPage {
         self.busy_with = Some(name);
         cx.notify();
         let this = cx.weak_entity();
-        actions::run_setup(task, cx, move |result, cx| {
+        actions::run_setup(&self.studio, task, cx, move |_, result, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.busy_with = None;
                 this.studio.update(cx, |studio, cx| {
@@ -228,7 +228,7 @@ impl SettingsPage {
         let studio = self.studio.read(cx);
         let states: Vec<(String, String, State)> = (studio.devices.iter())
             .map(|device| {
-                let state = setup::state(&device.id);
+                let state = studio.setup_state(&device.id);
                 (device.id.clone(), device.name.clone(), state)
             })
             .filter(|(_, _, state)| *state != State::Detached)

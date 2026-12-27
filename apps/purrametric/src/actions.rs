@@ -21,15 +21,14 @@ pub fn turn_device(studio: &Entity<Studio>, is_on: bool, cx: &mut App) {
     };
     let route = &studio.read(cx).chain().route;
     let is_routed = route.to_virtual_mic && device.flow == Flow::Recording;
-    if !is_on || is_routed || setup::state(&device.id) == State::Attached {
+    if !is_on || is_routed || studio.read(cx).setup_state(&device.id) == State::Attached {
         studio.update(cx, |studio, cx| {
             studio.edit(cx, |chain| chain.enabled = is_on);
         });
         return;
     }
     let task = SetupTask::Attach(vec![device.id.clone()]);
-    let studio = studio.clone();
-    run_setup(task, cx, move |result, cx| {
+    run_setup(studio, task, cx, move |studio, result, cx| {
         studio.update(cx, |studio, cx| match result {
             Ok(()) => {
                 studio.select(&device.id, cx);
@@ -46,21 +45,28 @@ pub fn turn_device(studio: &Entity<Studio>, is_on: bool, cx: &mut App) {
 
 /// Does a setup task without holding up the window.
 pub fn run_setup(
+    studio: &Entity<Studio>,
     task: SetupTask,
     cx: &mut App,
-    done: impl FnOnce(Result<(), Problem>, &mut App) + 'static,
+    done: impl FnOnce(Entity<Studio>, Result<(), Problem>, &mut App) + 'static,
 ) {
+    let studio = studio.clone();
     let work = (cx.background_executor()).spawn(async move { setup::run_elevated(&task) });
     cx.spawn(async move |cx| {
         let result = work.await;
-        cx.update(|cx| done(result, cx));
+        cx.update(|cx| {
+            studio.read(cx).look_again();
+            done(studio, result, cx);
+        });
     })
     .detach();
 }
 
 /// False when there is no virtual cable to send the sound to.
 pub fn use_virtual_mic(studio: &Entity<Studio>, is_on: bool, cx: &mut App) -> bool {
-    if is_on && devices::cables(&studio.read(cx).devices).is_empty() {
+    let has_cable = (studio.read(cx).selected())
+        .is_some_and(|device| studio.read(cx).cable_for(&device.id).is_some());
+    if is_on && !has_cable {
         return false;
     }
     studio.update(cx, |studio, cx| {
@@ -71,13 +77,8 @@ pub fn use_virtual_mic(studio: &Entity<Studio>, is_on: bool, cx: &mut App) -> bo
 
 /// What apps call the microphone the sound is sent to.
 pub fn virtual_mic_name(studio: &Studio) -> Option<String> {
-    let cables = devices::cables(&studio.devices);
-    let wanted = studio.chain().route.cable;
-    let cable = match &wanted {
-        Some(id) => cables.iter().find(|cable| cable.playback == *id),
-        None => cables.first(),
-    };
-    Some(cable?.microphone_name.clone())
+    let cable = studio.cable_for(&studio.selected()?.id)?;
+    Some(cable.microphone_name.clone())
 }
 
 pub fn add_plugin(studio: &Entity<Studio>, found: FoundPlugin, cx: &mut App) {

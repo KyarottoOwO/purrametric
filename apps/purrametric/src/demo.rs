@@ -13,6 +13,7 @@ use dsp::Equalizer;
 use link::{Live, LiveShape, Scope, SettingsFile, Tap};
 
 use crate::hosts::PluginState;
+use crate::studio::Hardware;
 
 const MICROPHONE: &str = "{0.0.1.00000000}.{de300000-0000-4000-8000-000000000001}";
 
@@ -31,7 +32,7 @@ pub fn use_own_folders() {
     }
 }
 
-pub fn devices() -> Vec<Device> {
+fn devices() -> Vec<Device> {
     let device = |number: u32, hardware: &str, what: &str, kind: Kind, flow: Flow| Device {
         id: MICROPHONE.replace("000001}", &format!("{number:06}}}")),
         name: format!("{what} ({hardware})"),
@@ -55,6 +56,13 @@ pub fn devices() -> Vec<Device> {
         device(4, "USB DAC", "Speakers", Kind::Speakers, Playback),
         device(5, "Living Room TV", "Screen", Kind::Screen, Playback),
     ]
+}
+
+pub fn hardware() -> Hardware {
+    Hardware {
+        devices: devices(),
+        ..Hardware::default()
+    }
 }
 
 pub fn settings() -> Settings {
