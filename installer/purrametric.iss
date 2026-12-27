@@ -372,10 +372,13 @@ begin
     Result := Result + NewLine + NewLine + MemoTasksInfo;
 end;
 
-procedure KeepOldPrograms;
+function Keep(const Name: String): Boolean;
+var
+  Installed: String;
 begin
-  CopyFile(ExpandConstant('{app}\{#AppExe}'), ExpandConstant('{tmp}\old-{#AppExe}'), False);
-  CopyFile(ExpandConstant('{app}\{#HostExe}'), ExpandConstant('{tmp}\old-{#HostExe}'), False);
+  Installed := ExpandConstant('{app}\') + Name;
+  Result := not FileExists(Installed)
+    or CopyFile(Installed, ExpandConstant('{tmp}\old-') + Name, False);
 end;
 
 procedure PutBack(const Name: String);
@@ -390,14 +393,18 @@ end;
 procedure GoBackToOldVersion;
 var
   Reason: String;
+  IsNewOneUnused: Boolean;
 begin
   PutBack('{#AppExe}');
   PutBack('{#HostExe}');
+  IsNewOneUnused := True;
   if not IsFirstInstall and FileExists(AudioDll(OldVersion)) then
-    RegisterAudioPart(ExpandConstant('{app}\{#HostExe}'), AudioDll(OldVersion), Reason)
+    IsNewOneUnused := RegisterAudioPart(ExpandConstant('{app}\{#HostExe}'), AudioDll(OldVersion),
+      Reason)
   else
     RunHost(ExpandConstant('{tmp}\{#HostExe}'), 'uninstall', Reason);
-  if OldVersion <> '{#AppVersion}' then
+  // While Windows may still point to it, deleting it would silence the devices that use it.
+  if IsNewOneUnused and (OldVersion <> '{#AppVersion}') then
     DeleteAudioFolder(AudioFolder('{#AppVersion}'));
   RemoveDir(ExpandConstant('{app}\apo'));
   RemoveDir(ExpandConstant('{app}'));
@@ -412,8 +419,9 @@ begin
   StartsAppAtEnd := WasStartedByApp or (CheckForMutexes(RunningMutex) and not WizardSilent);
   if not EndApp then
     Result := CustomMessage('StillRunning')
+  else if not Keep('{#AppExe}') or not Keep('{#HostExe}') then
+    Result := CustomMessage('CopyFailed')
   else begin
-    KeepOldPrograms;
     ExtractTemporaryFile('{#HostExe}');
     Stage := stAudioPartReplaced;
     if not SecureSharedFolder or not PlaceAudioDll then
