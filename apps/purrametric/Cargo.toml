@@ -28,4 +28,4 @@ update.workspace = true
 windows.workspace = true
 
 [build-dependencies]
-embed-resource = "3"
+program-info.workspace = true

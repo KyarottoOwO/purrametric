@@ -3606,6 +3606,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "program-info"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+]
+
+[[package]]
 name = "purrametric"
 version = "0.1.0"
 dependencies = [
@@ -3613,12 +3620,12 @@ dependencies = [
  "chain",
  "devices",
  "dsp",
- "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
  "import",
  "link",
+ "program-info",
  "raw-window-handle",
  "realfft",
  "setup",
@@ -3634,6 +3641,7 @@ dependencies = [
  "dsp",
  "embed-resource",
  "link",
+ "program-info",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -3648,6 +3656,7 @@ dependencies = [
  "dsp",
  "link",
  "plugins",
+ "program-info",
  "serde",
  "serde_json",
  "setup",

@@ -1,0 +1,10 @@
+#define VFT_APP 1
+#define RT_MANIFEST 24
+
+#define DESCRIPTION "Purrametric plugins and setup"
+#define FILE_NAME "purrametric-host.exe"
+#define FILE_TYPE VFT_APP
+#include "version.rc"
+
+1 ICON "../purrametric/assets/app.ico"
+1 RT_MANIFEST "host.manifest"
