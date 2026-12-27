@@ -38,7 +38,7 @@ function Wait-Until([scriptblock]$IsDone, [int]$Seconds = 30) {
 }
 
 # "Start-Process -Wait" would also wait for the app that Setup starts.
-function Invoke-Setup([string]$Program, [string[]]$More, [int]$Expected = 0) {
+function Invoke-Setup([string]$Program, [string[]]$More = @(), [int]$Expected = 0) {
     $log = Join-Path $work ("setup-{0:HHmmssfff}.log" -f (Get-Date))
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log") + $More
     $process = Start-Process $Program -ArgumentList $arguments -PassThru
@@ -69,7 +69,7 @@ function Get-App {
 }
 
 function Test-StartsWithWindows {
-    [bool](Get-ItemProperty $runKey).PSObject.Properties['Purrametric']
+    (Get-Item $runKey).Property -contains 'Purrametric'
 }
 
 function Assert-Installed([string]$Version) {
