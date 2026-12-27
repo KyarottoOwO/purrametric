@@ -16,6 +16,7 @@ use devices::stream::{Capture, Trouble};
 use devices::{Cable, Com, Users, Watch};
 use link::{Event, Wait};
 use windows::Win32::Foundation::E_ACCESSDENIED;
+use windows::core::Result as WindowsResult;
 
 use crate::rack::RackAudio;
 use flow::{Effects, Fault, Flow, Handover, Way};
@@ -265,10 +266,9 @@ impl Supervisor {
 
     fn feed(&mut self, wanted: Option<&str>, monitor: bool) -> Result<End, Problem> {
         let cable = self.cable(wanted)?;
-        let changed = self.users_changed.clone();
-        let mut users = Users::watch(&cable.recording, move || changed.set())
-            .map_err(|error| cable_problem(Trouble::from(&error)))?;
-        while !monitor && !is_used(&mut users) {
+        let mut users =
+            (self.watch_users(&cable)).map_err(|error| cable_problem(Trouble::from(&error)))?;
+        while !monitor && !self.is_used(&cable, &mut users) {
             self.tell(Routing::Waiting);
             let events = [&*self.stop, &*self.users_changed, &self.devices_changed];
             match wait(&events, LOOK_AGAIN) {
@@ -305,7 +305,7 @@ impl Supervisor {
             } else {
                 self.tell(Routing::Running);
             }
-            let pause = if monitor || is_used(&mut users) {
+            let pause = if monitor || self.is_used(&cable, &mut users) {
                 unused_since = None;
                 LOOK_AGAIN
             } else {
@@ -331,6 +331,25 @@ impl Supervisor {
                 _ => {}
             }
         }
+    }
+
+    fn watch_users(&self, cable: &Cable) -> WindowsResult<Users> {
+        let changed = self.users_changed.clone();
+        Users::watch(&cable.recording, move || changed.set())
+    }
+
+    /// Whether an app records from the cable. Nothing seen through `users` is true any more once
+    /// Windows' audio service has started anew, so watching starts anew then too.
+    fn is_used(&self, cable: &Cable, users: &mut Users) -> bool {
+        if let Ok(is_used) = users.are_there() {
+            return is_used;
+        }
+        let Ok(anew) = self.watch_users(cable) else {
+            return false;
+        };
+        *users = anew;
+        // When Windows can't tell, being there for nobody beats not being there.
+        users.are_there().unwrap_or(true)
     }
 
     /// Only sound that arrives proves that it works. When none does, `flow` ends soon. `None` when
@@ -410,11 +429,6 @@ impl Supervisor {
 
 fn wait(events: &[&Event], pause: Duration) -> io::Result<Wait> {
     Event::wait_any(events, Some(pause.as_millis() as u32 + 1))
-}
-
-/// When Windows can't tell, being there for nobody beats not being there.
-fn is_used(users: &mut Users) -> bool {
-    users.are_there().unwrap_or(true)
 }
 
 fn problem(fault: Fault, started: Instant, output: fn(Trouble) -> Problem) -> Problem {
