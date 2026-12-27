@@ -1,0 +1,13 @@
+[package]
+name = "rnnoise"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+realfft = "3"
+
+# The code stays close to the original, so that the two can be compared.
+[lints.clippy]
+all = "allow"
