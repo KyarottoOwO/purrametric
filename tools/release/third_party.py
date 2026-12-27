@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +119,31 @@ def usual_text(package, licence):
     sys.exit(f"{package['name']} is under {licence}, but has no text of it.")
 
 
+class PageText(HTMLParser):
+    """The text of a web page, without its head."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.parts = []
+        self.feed(page[page.index("<body") :])
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def __str__(self):
+        lines = (line.strip() for line in "".join(self.parts).splitlines())
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def standard_library_text():
+    """Rust's own library is in every program too, but cargo doesn't know about it."""
+    toolchain = subprocess.run(
+        ["rustc", "--print", "sysroot"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True
+    ).stdout.strip()
+    page = Path(toolchain, "share/doc/rust/COPYRIGHT-library.html")
+    return str(PageText(page.read_text(encoding="utf-8")))
+
+
 def main(out):
     crates = {}
     for target in TARGETS:
@@ -140,6 +166,7 @@ def main(out):
         lines.append(f"- {name}: {package['license']} {source}".rstrip())
         for text in licence_texts(package):
             names_by_text.setdefault(text, []).append(name)
+    names_by_text[standard_library_text()] = ["Rust standard library"]
     for text, names in names_by_text.items():
         lines += ["", f"## {', '.join(names)}", "", "```text", text.replace("```", "'''"), "```"]
 
