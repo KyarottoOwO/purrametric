@@ -17,7 +17,7 @@ windows.workspace = true
 windows-core.workspace = true
 
 [build-dependencies]
-embed-resource = "3"
+program-info.workspace = true
 
 [lints.rust]
 # Microsoft's linker wants the two functions COM looks for left out of the import library, which
