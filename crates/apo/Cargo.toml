@@ -7,6 +7,7 @@ publish = false
 
 [lib]
 name = "purrametric_apo"
+# The second kind is for the tests.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
@@ -14,3 +15,11 @@ dsp.workspace = true
 link.workspace = true
 windows.workspace = true
 windows-core.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+
+[lints.rust]
+# Microsoft's linker wants the two functions COM looks for left out of the import library, which
+# nobody uses.
+linker_messages = "allow"
