@@ -129,13 +129,12 @@ struct Host {
 
 impl Host {
     fn handle_all(&mut self, requests: Vec<Request>) {
-        // Only the newest list of plugins matters, and loading them takes a while.
-        let is_run = |request: &Request| matches!(request, Request::Run { .. });
-        let last_run = requests.iter().rposition(is_run);
-        for (index, request) in requests.into_iter().enumerate() {
-            if !is_run(&request) || Some(index) == last_run {
-                self.handle(request);
-            }
+        // Only the newest list of plugins matters, and loading them takes a while. It goes first,
+        // because the other requests may be about plugins that came with a list left out here.
+        let (mut runs, others): (Vec<_>, Vec<_>) =
+            (requests.into_iter()).partition(|request| matches!(request, Request::Run { .. }));
+        for request in runs.pop().into_iter().chain(others) {
+            self.handle(request);
         }
     }
 
