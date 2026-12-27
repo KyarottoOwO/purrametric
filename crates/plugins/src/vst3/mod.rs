@@ -491,6 +491,8 @@ impl Format for Vst3 {
 
     fn restore(&self, state: &[u8]) -> Result<()> {
         let parts = state::read(state, &self.class_id)?;
+        // Edits still on their way to the sound half would change the new state.
+        self.handler.edits.take_all();
         let component = Stream::new(parts.component.to_vec());
         let pointer = stream::pointer(&component);
         // SAFETY: live objects.
