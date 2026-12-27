@@ -166,6 +166,8 @@ def main(out):
         lines.append(f"- {name}: {package['license']} {source}".rstrip())
         for text in licence_texts(package):
             names_by_text.setdefault(text, []).append(name)
+    for notice in sorted(ROOT.glob("crates/*/src/*/NOTICE.md")):
+        names_by_text[notice.read_text(encoding="utf-8").strip()] = [f"Support for {notice.parent.name.upper()}"]
     names_by_text[standard_library_text()] = ["Rust standard library"]
     for text, names in names_by_text.items():
         lines += ["", f"## {', '.join(names)}", "", "```text", text.replace("```", "'''"), "```"]
