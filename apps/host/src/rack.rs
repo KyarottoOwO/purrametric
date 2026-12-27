@@ -271,6 +271,8 @@ struct Loaded {
     restart_at: Option<Instant>,
     restarts_in_vain: u32,
     wants_editor_closed: bool,
+    /// Only trying tells whether a plugin really has a window.
+    has_no_window: bool,
 }
 
 /// The plugins as their owner sees them.
@@ -579,6 +581,7 @@ impl Slot {
                 restart_at: None,
                 restarts_in_vain: 0,
                 wants_editor_closed: false,
+                has_no_window: false,
             });
             self.restore();
         }
@@ -618,7 +621,9 @@ impl Slot {
         self.report_loading();
         let title = &self.wanted.name;
         let loaded = self.loaded.as_mut().expect("just loaded");
-        loaded.suspect.run(|| loaded.plugin.open_editor(title))
+        let opened = loaded.suspect.run(|| loaded.plugin.open_editor(title));
+        loaded.has_no_window = opened.is_err();
+        opened
     }
 
     fn close_editor(&mut self) {
@@ -721,7 +726,7 @@ impl Slot {
             report(&Report::PluginReady {
                 plugin: self.wanted.id.clone(),
                 latency_frames: loaded.latency_frames,
-                has_editor: loaded.plugin.has_editor(),
+                has_editor: loaded.plugin.has_editor() && !loaded.has_no_window,
             });
         }
     }
