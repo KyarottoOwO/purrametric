@@ -4,6 +4,7 @@ mod cleaner;
 mod eq;
 mod gate;
 mod noise;
+mod pitch;
 mod processor;
 mod ramp;
 mod resample;
@@ -11,6 +12,7 @@ mod sound;
 mod stretch;
 
 pub use eq::Equalizer;
+pub use pitch::PitchShifter;
 pub use processor::Processor;
 pub use ramp::Ramp;
 pub use sound::Sound;
