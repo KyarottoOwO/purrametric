@@ -41,7 +41,8 @@ struct Layout {
     host_latency: AtomicU32,
     /// Answers that came too late, so the sound went on without the plugins.
     late: AtomicU32,
-    _reserved: AtomicU32,
+    /// Processors that ever took part.
+    arrivals: AtomicU32,
     /// Frames given to the plugin host, and frames it has finished.
     sent: AtomicU64,
     done: AtomicU64,
@@ -85,9 +86,12 @@ pub struct Live {
 }
 
 impl Live {
+    /// For processors.
     pub fn create(scope: Scope, device_key: &str) -> io::Result<Live> {
+        let memory: Mapping<Layout> = Mapping::create(&name(scope, device_key, "live"))?;
+        memory.arrivals.fetch_add(1, Relaxed);
         Ok(Live {
-            memory: Mapping::create(&name(scope, device_key, "live"))?,
+            memory,
             wake: Event::named(&name(scope, device_key, "wake"))?,
         })
     }
@@ -139,6 +143,11 @@ impl Live {
 
     pub fn is_in_use(&self) -> bool {
         self.memory.owner.load(Acquire) != 0
+    }
+
+    /// Goes up with each processor, for as long as anybody holds on to the memory.
+    pub fn arrivals(&self) -> u32 {
+        self.memory.arrivals.load(Relaxed)
     }
 
     pub fn epoch(&self) -> u32 {
