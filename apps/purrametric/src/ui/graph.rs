@@ -406,8 +406,10 @@ impl Render for Graph {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let p = palette(cx);
-        let chain = self.studio.read(cx).chain();
-        let (bands, is_on) = (chain.eq.bands, chain.eq.enabled && chain.enabled);
+        let studio = self.studio.read(cx);
+        let eq = studio.eq();
+        let is_on = eq.enabled && studio.is_selected(Studio::is_working);
+        let bands = eq.bands;
         let selected = self.selected;
         let plot = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),

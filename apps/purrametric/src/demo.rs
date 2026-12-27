@@ -235,7 +235,13 @@ pub fn problems() -> Vec<&'static str> {
     ]
 }
 
-pub fn own_presets() -> Vec<Preset> {
+pub fn save_presets() {
+    for preset in own_presets() {
+        let _ = chain::store::save_preset(&preset);
+    }
+}
+
+fn own_presets() -> Vec<Preset> {
     let sound = |name: &str, bands: &[(FilterKind, f32, f32, f32)]| Preset {
         name: name.into(),
         eq: chain::Eq {

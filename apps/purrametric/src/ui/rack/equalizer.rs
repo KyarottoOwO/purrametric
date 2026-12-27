@@ -58,7 +58,7 @@ impl Rack {
             .child(
                 div().flex().items_center().justify_end().h(px(50.0)).child(
                     div()
-                        .w(relative(0.36))
+                        .w(relative(0.32))
                         .max_w(px(260.0))
                         .h(px(24.0))
                         .child(self.strength.clone()),
@@ -132,6 +132,7 @@ impl Rack {
             .child(self.view_button("curve", "Curve", false, cx))
             .child(self.view_button("sliders", "Sliders", true, cx));
         self.header()
+            .w_full()
             .mt(px(12.0))
             .pl(px(GUTTER))
             .pr(px(SIDE))

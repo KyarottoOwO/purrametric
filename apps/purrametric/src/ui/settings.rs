@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use chain::{Theme, store};
 use gpui::{prelude::*, *};
 use setup::{Problem, State, Task as SetupTask};
@@ -17,8 +19,11 @@ pub struct SettingsPage {
     studio: Entity<Studio>,
     library: Entity<Library>,
     updates: Entity<Updates>,
-    /// What is being done to the audio part right now.
-    busy_with: Option<&'static str>,
+    /// While something is done to the audio part.
+    is_busy: bool,
+    starts_with_windows: bool,
+    /// Presets of other programs on this PC.
+    found_presets: Vec<PathBuf>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -37,21 +42,46 @@ impl SettingsPage {
             studio,
             library,
             updates,
-            busy_with: None,
+            is_busy: false,
+            starts_with_windows: false,
+            found_presets: Vec::new(),
         }
     }
 
-    fn set_up(&mut self, name: &'static str, task: SetupTask, cx: &mut Context<Self>) {
-        self.busy_with = Some(name);
+    /// Looks up what may have changed outside. Call it whenever the page opens.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        self.starts_with_windows = autostart::is_on();
+        #[cfg(not(feature = "demo"))]
+        cx.spawn(async move |this, cx| {
+            let search = cx
+                .background_executor()
+                .spawn(async { import::installed_presets() });
+            let found = search.await;
+            let _ = this.update(cx, |this, cx| {
+                this.found_presets = found;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn set_up(&mut self, task: SetupTask, done: &'static str, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
         cx.notify();
         let this = cx.weak_entity();
         actions::run_setup(&self.studio, task, cx, move |_, result, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.busy_with = None;
+                this.is_busy = false;
                 this.studio.update(cx, |studio, cx| {
                     match result {
-                        Ok(()) => studio.tell("Done."),
-                        Err(Problem::Refused) => {}
+                        Ok(()) => studio.tell(done),
+                        Err(Problem::Refused) => {
+                            studio.tell("Windows didn't get your permission, so nothing changed.");
+                        }
                         Err(Problem::Failed(reason)) => studio.warn(reason),
                     }
                     cx.notify();
@@ -114,7 +144,7 @@ impl SettingsPage {
         .child(toggle(
             "start with windows",
             "Start with Windows",
-            autostart::is_on(),
+            self.starts_with_windows,
             cx,
             cx.processor(|this, is_on, _, cx| {
                 if let Err(problem) = autostart::set(is_on) {
@@ -123,6 +153,7 @@ impl SettingsPage {
                         cx.notify();
                     });
                 }
+                this.starts_with_windows = autostart::is_on();
                 cx.notify();
             }),
         ));
@@ -146,14 +177,14 @@ impl SettingsPage {
     }
 
     fn presets(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let installed = import::installed_presets();
+        let installed = &self.found_presets;
         let import_row = setting(
             "Import",
             "Reads Equalizer APO, Peace, AutoEq and REW files.",
             p,
         )
         .when(!installed.is_empty(), |row| {
-            let count = installed.len();
+            let (count, installed) = (installed.len(), installed.clone());
             row.child(
                 button("import all", Look::Raised, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -241,7 +272,7 @@ impl SettingsPage {
         let rows = states.into_iter().map(|(id, name, state)| {
             let (text, color) = match state {
                 State::Damaged => ("Needs repair", p.warning),
-                _ => ("Set up", p.good),
+                _ => ("", p.good),
             };
             div()
                 .id(SharedString::from(id.clone()))
@@ -256,23 +287,27 @@ impl SettingsPage {
                     button("detach", Look::Plain, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let task = SetupTask::Detach(vec![id.clone()]);
-                            this.set_up("detach", task, cx);
+                            this.set_up(task, "Removed. Its sound is as it was before.", cx);
                         }))
                         .child("Remove"),
                 )
         });
-        let hint = match (self.busy_with, is_empty) {
-            (Some(_), _) => "Working on it. Windows may ask for permission.",
-            (None, true) => "Turn a device on to set it up. Windows asks for permission once.",
-            (None, false) => "These devices send their sound through Purrametric.",
+        let hint = match (self.is_busy, is_empty) {
+            (true, _) => "Working on it. Windows may ask for permission.",
+            (false, true) => "None yet. Turn a device on and it shows up here.",
+            (false, false) => {
+                "Purrametric is part of the sound of these. Removing it needs your \
+                               permission and stops the sound for a moment."
+            }
         };
         section("Devices", p)
             .child(
-                setting("In the audio engine", hint, p).when(is_damaged, |row| {
+                setting("Set up on this PC", hint, p).when(is_damaged, |row| {
                     row.child(
                         button("repair", Look::Accent, cx)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_up("repair", SetupTask::Repair, cx);
+                                let done = "Repaired. The sound goes through Purrametric again.";
+                                this.set_up(SetupTask::Repair, done, cx);
                             }))
                             .child("Repair"),
                     )

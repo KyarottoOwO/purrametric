@@ -131,6 +131,12 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// Whether a text surely doesn't fit where there is room for about `room` letters, so it takes a
+/// tooltip to read all of it.
+pub fn is_cut_off(text: &str, room: usize) -> bool {
+    text.chars().nth(room).is_some()
+}
+
 /// Which corner of its button a popover hangs from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hang {

@@ -76,6 +76,9 @@ impl Popup {
         let output_meter = cx.new(|cx| OutputMeter::new(monitor.clone(), cx));
         monitor.update(cx, |monitor, cx| monitor.run(window, cx));
         let subscriptions = vec![
+            cx.on_focus_lost(window, |this: &mut Popup, window, cx| {
+                window.focus(&this.focus, cx);
+            }),
             cx.observe(&studio, |this: &mut Popup, _, cx| this.refresh(cx)),
             cx.subscribe(&strength, |this: &mut Popup, _, slid: &Slid, cx| {
                 this.studio.update(cx, |studio, cx| {
@@ -150,7 +153,7 @@ impl Popup {
         let is_on = studio.is_selected(Studio::is_on);
         let (name, kind) = match studio.selected() {
             Some(device) => (device.name.clone(), pickers::device_icon(device.kind)),
-            None => ("No sound devices".to_owned(), "speakers"),
+            None => (String::new(), "speakers"),
         };
         let has_device = studio.selected().is_some();
         let menu = self.is_picking_device.then(|| {
@@ -303,7 +306,8 @@ impl Popup {
 
     /// The parts of the chain, each to turn on and off.
     fn parts(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chain = self.studio.read(cx).chain();
+        let studio = self.studio.read(cx);
+        let (chain, is_live) = (studio.chain(), studio.is_selected(Studio::is_working));
         let p = palette(cx);
         let chip = |id: SharedString, name: SharedString, is_on: bool| {
             button(id, Look::Plain, cx)
@@ -313,8 +317,12 @@ impl Popup {
                 .h(px(28.0))
                 .max_w(px(170.0))
                 .border_1()
-                .border_color(if is_on { p.accent } else { p.strong_line })
-                .when(is_on, |chip| chip.bg(p.soft_accent).text_color(p.text))
+                .border_color(p.strong_line)
+                .when(is_on, |chip| chip.text_color(p.text))
+                .when(is_on && is_live, |chip| {
+                    chip.bg(p.soft_accent).border_color(p.accent)
+                })
+                .when(is_on && !is_live, |chip| chip.bg(p.raised))
                 .child(div().min_w_0().truncate().child(name))
         };
         let equalizer = chip("equalizer".into(), "Equalizer".into(), chain.eq.enabled).on_click(
@@ -454,6 +462,23 @@ impl Render for Popup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let layer = || div().absolute().inset_0();
+        let studio = self.studio.read(cx);
+        let page = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(FONT)
+            .text_size(px(13.0))
+            .line_height(relative(1.35))
+            .text_color(p.text)
+            .bg(p.background)
+            .border_1()
+            .border_color(p.strong_line)
+            .rounded(px(8.0));
         let curve = div()
             .relative()
             .flex_none()
@@ -463,6 +488,24 @@ impl Render for Popup {
             .overflow_hidden()
             .child(layer().child(self.spectrum.clone()))
             .child(layer().child(kept_whole(&self.curve)));
+        if studio.knows_devices && studio.selected().is_none() {
+            return page
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .p(px(32.0))
+                .text_align(TextAlign::Center)
+                .child(icon("headphones", 34.0, p.faint))
+                .child(
+                    (div().pt(px(6.0)).font_weight(FontWeight::SEMIBOLD))
+                        .child("Nothing to hear yet"),
+                )
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .child("Plug in a microphone or speakers and they show up here."),
+                );
+        }
         let foot = div()
             .relative()
             .flex_none()
@@ -478,23 +521,7 @@ impl Render for Popup {
                     .items_center()
                     .child(self.output_meter.clone()),
             );
-        div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
-            .size_full()
-            .flex()
-            .flex_col()
-            .font_family(FONT)
-            .text_size(px(13.0))
-            .line_height(relative(1.35))
-            .text_color(p.text)
-            .bg(p.background)
-            .border_1()
-            .border_color(p.strong_line)
-            .rounded(px(8.0))
-            .child(kept(&self.head, HEAD))
+        page.child(kept(&self.head, HEAD))
             .child(curve)
             .child(div().flex_1().min_h_0().child(kept_whole(&self.lower)))
             .child(foot)

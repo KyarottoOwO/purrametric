@@ -21,7 +21,7 @@ struct Advice {
     action: Option<(&'static str, Action)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Action {
     SetUp,
     AcceptNeighbour,
@@ -35,11 +35,10 @@ impl Rack {
     ) -> AnyElement {
         let p = palette(cx);
         let studio = self.studio.read(cx);
-        let (name, kind_icon) = match studio.selected() {
-            Some(device) => (device.name.clone(), pickers::device_icon(device.kind)),
-            None => ("No sound devices".to_owned(), "speakers"),
+        let Some(device) = studio.selected() else {
+            return Empty.into_any_element();
         };
-        let has_devices = !studio.devices.is_empty();
+        let (name, kind_icon) = (device.name.clone(), pickers::device_icon(device.kind));
         let is_on = studio.is_selected(crate::studio::Studio::is_on);
         let is_live = studio.is_selected(crate::studio::Studio::is_working);
         let preset = match studio.current_preset() {
@@ -59,7 +58,6 @@ impl Rack {
         let preset_menu = self.popover_of(Menu::Presets, Hang::Right, window, cx, |this, _, cx| {
             this.preset_menu(window, cx).into_any_element()
         });
-        let tooltip = SharedString::from(name.clone());
         let content = self
             .header()
             .child(
@@ -76,7 +74,9 @@ impl Rack {
                             .px(px(10.0))
                             .text_color(p.text)
                             .aria_label(format!("Device: {name}"))
-                            .tooltip(tip(tooltip))
+                            .when(self.menu.is_none() && is_cut_off(&name, 32), |button| {
+                                button.tooltip(tip(name.clone()))
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open(Menu::Devices, window, cx);
                             }))
@@ -86,33 +86,30 @@ impl Rack {
                     )
                     .children(device_menu),
             )
-            .when(has_devices, |header| {
-                header
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
                     .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(
-                                button("preset", Look::Raised, cx)
-                                    .aria_label(format!("Preset: {preset}"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open(Menu::Presets, window, cx);
-                                    }))
-                                    .child(div().max_w(px(170.0)).truncate().child(preset))
-                                    .child(chevron(cx)),
-                            )
-                            .children(preset_menu),
+                        button("preset", Look::Raised, cx)
+                            .aria_label(format!("Preset: {preset}"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open(Menu::Presets, window, cx);
+                            }))
+                            .child(div().max_w(px(170.0)).truncate().child(preset))
+                            .child(chevron(cx)),
                     )
-                    .child(toggle(
-                        "device on",
-                        "Process this device's sound",
-                        is_on,
-                        cx,
-                        cx.processor(|this, is_on, _, cx| {
-                            actions::turn_device(&this.studio, is_on, cx);
-                        }),
-                    ))
-            });
+                    .children(preset_menu),
+            )
+            .child(toggle(
+                "device on",
+                "Process this device's sound",
+                is_on,
+                cx,
+                cx.processor(|this, is_on, _, cx| {
+                    actions::turn_device(&this.studio, is_on, cx);
+                }),
+            ));
         let path = Wire {
             is_through: true,
             is_first: true,
@@ -199,6 +196,9 @@ impl Rack {
                         studio.accept_neighbour(&device.id, cx);
                     }),
                 }))
+                .when(action == Action::AcceptNeighbour, |button| {
+                    button.bg(p.hover)
+                })
                 .child(name)
         });
         let content = div()

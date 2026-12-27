@@ -142,6 +142,14 @@ impl Rack {
         monitor.update(cx, |monitor, cx| monitor.run(window, cx));
 
         let subscriptions = vec![
+            // Without a focus, no shortcut works. It is lost when what has it gets removed.
+            cx.on_focus_lost(window, |this: &mut Rack, window, cx| {
+                let focus = match this.menu {
+                    Some(_) => &this.walk.panel,
+                    None => &this.focus,
+                };
+                window.focus(focus, cx);
+            }),
             cx.observe(&studio, |this: &mut Rack, _, cx| {
                 this.forget_remark_later(cx);
                 this.refresh(cx);
@@ -198,7 +206,7 @@ impl Rack {
                 },
             ),
         ];
-        let waves = cx.new(|cx| Waves::new(monitor.clone(), cx));
+        let waves = cx.new(|cx| Waves::new(studio.clone(), monitor.clone(), cx));
         let output_meter = cx.new(|cx| OutputMeter::new(monitor, cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -392,6 +400,9 @@ impl Rack {
     pub fn show_settings(&mut self, is_shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         self.is_in_settings = is_shown;
+        if is_shown {
+            self.settings.update(cx, |settings, cx| settings.look(cx));
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -478,8 +489,9 @@ impl Rack {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .child(kept(&self.parts.device, DEVICE))
-                .child(self.no_devices(cx))
+                .when(self.studio.read(cx).knows_devices, |page| {
+                    page.child(self.no_devices(cx))
+                })
                 .into_any_element();
         };
         for index in self.parts.plugins.len()..chain.plugins.len() {

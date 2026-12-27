@@ -15,10 +15,12 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The outline of whatever the keyboard is on.
+/// The outline of whatever the keyboard is on. Inside of it, because a shadow around something
+/// see-through fills it.
 pub fn ring(cx: &App) -> Vec<BoxShadow> {
     vec![BoxShadow {
         spread_radius: px(2.0),
+        inset: true,
         ..BoxShadow::new(px(0.0), px(0.0), palette(cx).text)
     }]
 }

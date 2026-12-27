@@ -87,7 +87,9 @@ impl Rack {
                     .flex_1()
                     .min_w_0()
                     .gap(px(10.0))
-                    .tooltip(tip(details))
+                    .when(self.menu.is_none() && is_cut_off(&details, 40), |text| {
+                        text.tooltip(tip(details))
+                    })
                     .child(
                         self.title(name.clone())
                             .max_w(relative(0.75))

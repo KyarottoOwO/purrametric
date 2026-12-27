@@ -3,18 +3,21 @@
 use gpui::{prelude::*, *};
 
 use crate::monitor::Monitor;
+use crate::studio::Studio;
 use crate::theme::palette;
 use crate::ui::widgets::{icon, meter};
 
 /// The last moments of sound, as they came in and as they went out.
 pub struct Waves {
+    studio: Entity<Studio>,
     monitor: Entity<Monitor>,
     _moved: Subscription,
 }
 
 impl Waves {
-    pub fn new(monitor: Entity<Monitor>, cx: &mut Context<Self>) -> Waves {
+    pub fn new(studio: Entity<Studio>, monitor: Entity<Monitor>, cx: &mut Context<Self>) -> Waves {
         Waves {
+            studio,
             _moved: cx.observe(&monitor, |_, _, cx| cx.notify()),
             monitor,
         }
@@ -26,7 +29,9 @@ impl Render for Waves {
         let p = palette(cx);
         let monitor = self.monitor.read(cx);
         let before = wave(monitor.before.bars.iter().copied().collect(), p.faint);
-        let after = wave(monitor.after.bars.iter().copied().collect(), p.accent);
+        let is_live = self.studio.read(cx).is_selected(Studio::is_working);
+        let color = if is_live { p.accent } else { p.faint };
+        let after = wave(monitor.after.bars.iter().copied().collect(), color);
         div()
             .flex()
             .items_center()

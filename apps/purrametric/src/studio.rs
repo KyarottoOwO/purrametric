@@ -68,6 +68,8 @@ pub struct Studio {
     pub own_presets: Vec<Preset>,
     pub built_in_presets: Vec<Preset>,
     pub devices: Vec<Device>,
+    /// False for the first moment, while `devices` is only empty because nobody has looked.
+    pub knows_devices: bool,
     pub cables: Vec<Cable>,
     attached: HashMap<String, State>,
     neighbours: HashMap<String, &'static str>,
@@ -90,12 +92,15 @@ impl Studio {
         let (settings, problem) = store::load_settings();
         #[cfg(feature = "demo")]
         let settings = crate::demo::settings();
+        #[cfg(feature = "demo")]
+        crate::demo::save_presets();
         theme::set(settings.theme, cx);
         let mut studio = Studio {
             settings,
             own_presets: store::load_presets(),
             built_in_presets: presets::built_in(),
             devices: Vec::new(),
+            knows_devices: false,
             cables: Vec::new(),
             attached: HashMap::new(),
             neighbours: HashMap::new(),
@@ -113,7 +118,6 @@ impl Studio {
         };
         #[cfg(feature = "demo")]
         {
-            studio.own_presets = crate::demo::own_presets();
             studio.problems = (crate::demo::problems().into_iter())
                 .map(Into::into)
                 .collect();
@@ -176,6 +180,7 @@ impl Studio {
     pub fn set_hardware(&mut self, hardware: Hardware, cx: &mut Context<Self>) {
         let is_first_time = self.devices.is_empty();
         self.devices = hardware.devices;
+        self.knows_devices = true;
         self.cables = hardware.cables;
         self.attached = hardware.attached;
         self.neighbours = hardware.neighbours;
@@ -484,12 +489,14 @@ impl Studio {
         let Some(preset) = self.own_preset(name).cloned() else {
             return;
         };
-        match store::delete_preset(name) {
-            Ok(()) => {
+        let deleted = store::delete_preset(name);
+        let is_gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        match deleted.err().filter(|error| !is_gone(error)) {
+            None => {
                 self.own_presets.retain(|own| own.name != name);
                 self.remark(format!("Deleted “{name}”."), Some(Undo::Preset(preset)));
             }
-            Err(error) => self.warn(format!("“{name}” couldn't be deleted: {error}")),
+            Some(error) => self.warn(format!("“{name}” couldn't be deleted. {error}")),
         }
         cx.notify();
     }

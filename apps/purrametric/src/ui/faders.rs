@@ -59,6 +59,13 @@ impl Faders {
     }
 }
 
+/// Bands from low to high, as they stand next to each other.
+fn left_to_right(bands: &[Band]) -> Vec<usize> {
+    let mut order = (0..bands.len()).collect::<Vec<_>>();
+    order.sort_by(|a, b| bands[*a].freq.total_cmp(&bands[*b].freq));
+    order
+}
+
 /// Where each slider is.
 #[derive(Clone, Copy)]
 struct Bank {
@@ -72,13 +79,13 @@ impl Bank {
         self.bounds.size.width / self.count.max(1) as f32
     }
 
-    fn middle(&self, index: usize) -> Pixels {
-        self.bounds.left() + self.width() * (index as f32 + 0.5)
+    fn middle(&self, place: usize) -> Pixels {
+        self.bounds.left() + self.width() * (place as f32 + 0.5)
     }
 
-    fn index(&self, x: Pixels) -> Option<usize> {
-        let index = ((x - self.bounds.left()) / self.width()).floor();
-        (index >= 0.0 && (index as usize) < self.count).then_some(index as usize)
+    fn place(&self, x: Pixels) -> Option<usize> {
+        let place = ((x - self.bounds.left()) / self.width()).floor();
+        (place >= 0.0 && (place as usize) < self.count).then_some(place as usize)
     }
 
     fn slot(&self) -> (Pixels, Pixels) {
@@ -113,9 +120,10 @@ impl DragTarget for Faders {
         };
         match (drag.phase, self.dragged) {
             (DragPhase::Start, _) => {
-                let Some(index) = bank.index(drag.position.x) else {
+                let Some(place) = bank.place(drag.position.x) else {
                     return;
                 };
+                let index = left_to_right(&bands)[place];
                 self.graph.update(cx, |graph, cx| graph.select(index, cx));
                 if !bands[index].kind.has_gain() {
                     return;
@@ -141,8 +149,10 @@ impl Render for Faders {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let p = palette(cx);
-        let chain = self.studio.read(cx).chain();
-        let (bands, is_on) = (chain.eq.bands, chain.eq.enabled && chain.enabled);
+        let studio = self.studio.read(cx);
+        let eq = studio.eq();
+        let is_on = eq.enabled && studio.is_selected(Studio::is_working);
+        let bands = eq.bands;
         let selected = self.graph.read(cx).selected();
         if self.dragged.is_none() {
             let is_high = |band: &Band| band.kind.has_gain() && band.gain.abs() > NORMAL_RANGE;
@@ -173,10 +183,11 @@ impl Render for Faders {
                                 count: bands.len(),
                                 range,
                             };
-                            for (index, band) in bands.iter().enumerate() {
+                            for (place, index) in left_to_right(&bands).into_iter().enumerate() {
+                                let band = &bands[index];
                                 let is_selected = index == selected;
                                 let is_on = is_on && band.enabled;
-                                paint(&bank, index, band, (is_selected, is_on), &p, window, cx);
+                                paint(&bank, place, band, (is_selected, is_on), &p, window, cx);
                             }
                             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
                             track(&view, &hitbox, window);
@@ -192,14 +203,14 @@ impl Render for Faders {
 
 fn paint(
     bank: &Bank,
-    index: usize,
+    place: usize,
     band: &Band,
     (is_selected, is_on): (bool, bool),
     p: &Palette,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let x = bank.middle(index);
+    let x = bank.middle(place);
     let (top, bottom) = bank.slot();
     let bar = |from: Pixels, to: Pixels, color: Hsla| {
         let area = Bounds::from_corners(point(x - px(2.0), from), point(x + px(2.0), to));

@@ -9,7 +9,7 @@ use crate::studio::Studio;
 use crate::theme::palette;
 use crate::ui::graph::thumbnail;
 use crate::ui::keyboard::{Walk, ring};
-use crate::ui::widgets::{icon, icon_button, menu_row};
+use crate::ui::widgets::{icon, icon_button, is_cut_off, menu_row, tip};
 
 pub type Pick<T> = std::rc::Rc<dyn Fn(T, &mut Window, &mut App)>;
 
@@ -112,8 +112,6 @@ pub fn preset_tiles(
     cx: &App,
 ) -> impl IntoElement {
     const COLUMNS: u16 = 3;
-    /// Room for the outline of the tile the keyboard is on.
-    const OUTLINE: f32 = 3.0;
     let p = palette(cx);
     let current = studio.current_preset().map(|(name, _)| name);
     walk.begin(COLUMNS.into());
@@ -145,6 +143,9 @@ pub fn preset_tiles(
                 .py(px(10.0))
                 .rounded(px(9.0))
                 .cursor_pointer()
+                .when(is_cut_off(&name, 16), |tile| {
+                    tile.tooltip(tip(name.clone()))
+                })
                 .bg(background)
                 .when(!is_current, |tile| tile.hover(|tile| tile.bg(p.hover)))
                 .when(is_current, |tile| {
@@ -183,8 +184,6 @@ pub fn preset_tiles(
         .grid()
         .grid_cols(COLUMNS)
         .gap(px(8.0))
-        .m(px(-OUTLINE))
-        .p(px(OUTLINE))
         .max_h(px(372.0))
         .overflow_y_scroll()
         .track_scroll(&walk.scroll)
@@ -204,7 +203,7 @@ pub fn kind_icon(kind: chain::FilterKind) -> &'static str {
     }
 }
 
-/// "2,900 Hz" and "12.5 kHz".
+/// "2900 Hz" and "12.5 kHz".
 pub fn long_hz(hz: f32) -> String {
     if hz < 10_000.0 {
         format!("{hz:.0} Hz")
