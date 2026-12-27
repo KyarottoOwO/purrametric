@@ -442,15 +442,17 @@ impl Rack {
             let Some(loaded) = &mut slot.loaded else {
                 continue;
             };
-            loaded.hear(loaded.plugin.news());
+            loaded.hear_news();
             if std::mem::take(&mut loaded.wants_editor_closed) {
                 slot.close_editor();
                 slot.save(&self.shared);
             } else if is_due(loaded.save_at) {
                 slot.save(&self.shared);
             }
-            let restart_at = slot.loaded.as_ref().and_then(|loaded| loaded.restart_at);
-            if is_due(restart_at) {
+            if let Some(loaded) = &mut slot.loaded
+                && is_due(loaded.restart_at)
+            {
+                loaded.restart_at = None;
                 self.take_out(index);
             }
         }
@@ -571,24 +573,15 @@ impl Slot {
 
     fn start(&mut self, sample_rate: u32, shared: &Shared) -> Result<()> {
         let loaded = self.load(shared)?;
-        let plugin = &mut loaded.plugin;
-        let audio = loaded.suspect.run(|| -> Result<PluginAudio> {
-            let mut audio = plugin.prepare(sample_rate.into(), MAX_BLOCK)?;
-            audio.warm_up();
-            Ok(audio)
-        })?;
-        // What came up just now is in the audio half already.
-        loaded.hear(plugins::News {
-            needs_restart: false,
-            ..loaded.plugin.news()
-        });
+        let suspect = loaded.suspect;
+        let mut audio = suspect.run(|| loaded.prepare(sample_rate))?;
+        suspect.run(|| audio.warm_up());
         let latency_frames = audio.latency_frames();
         loaded.restarts_in_vain = if latency_frames == loaded.latency_frames {
             (loaded.restarts_in_vain + 1).min(MOST_DOUBLINGS)
         } else {
             0
         };
-        loaded.restart_at = None;
         loaded.latency_frames = latency_frames;
         loaded.voice = Some(Arc::new(Voice {
             sound: UnsafeCell::new(VoiceSound {
@@ -599,7 +592,7 @@ impl Slot {
             is_wanted: AtomicBool::new(true),
             is_out: AtomicBool::new(false),
             latency_frames,
-            suspect: loaded.suspect,
+            suspect,
         }));
         Ok(())
     }
@@ -711,7 +704,18 @@ impl Slot {
 }
 
 impl Loaded {
-    fn hear(&mut self, news: plugins::News) {
+    /// Gets the plugin ready for sound. What it says meanwhile is about just that, and no reason
+    /// to save it or to start it again.
+    fn prepare(&mut self, sample_rate: u32) -> Result<PluginAudio> {
+        self.hear_news();
+        let audio = self.plugin.prepare(sample_rate.into(), MAX_BLOCK)?;
+        self.wants_editor_closed |= self.plugin.news().wants_editor_closed;
+        self.restart_at = None;
+        Ok(audio)
+    }
+
+    fn hear_news(&mut self) {
+        let news = self.plugin.news();
         let now = Instant::now();
         if news.is_edited {
             self.save_at.get_or_insert(now + SAVE_AFTER);
@@ -726,10 +730,7 @@ impl Loaded {
     /// Edits normally reach the half that knows the state with the next block of sound.
     fn flush_edits(&mut self, shared: &Shared) -> Result<()> {
         match &self.voice {
-            None => self
-                .plugin
-                .prepare(USUAL_SAMPLE_RATE.into(), MAX_BLOCK)?
-                .flush(),
+            None => self.prepare(USUAL_SAMPLE_RATE)?.flush(),
             Some(voice) if shared.is_silent() => {
                 if let Some(mut turn) = shared.try_turn() {
                     turn.sound_of(voice).audio.flush();
