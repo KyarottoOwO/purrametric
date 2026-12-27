@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["set", device, preamp] => set(device, preamp.parse()?, None)?,
         ["set", device, preamp, "noise"] => set(device, preamp.parse()?, Some(1.0))?,
         ["record", device, seconds] => record(device, seconds.parse()?)?,
+        ["blocks", device] => blocks(device)?,
         ["tone", playback, recording, hertz, db, seconds] => {
             let level = 10f32.powf(db.parse::<f32>()? / 20.0);
             let wait = Duration::from_secs_f32(seconds.parse()?);
@@ -54,6 +55,25 @@ fn list() -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Prints when the last blocks of a running stream came, in ms, with the frames they had.
+fn blocks(device: &str) -> std::io::Result<()> {
+    let live = Live::open(Scope::System, &device_key(device))?;
+    let (start, mut seen, mut late) = (Instant::now(), live.position(), live.late_answers());
+    let mut report = String::new();
+    while start.elapsed() < Duration::from_secs(1) {
+        let (position, late_now) = (live.position(), live.late_answers());
+        if position != seen {
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            let mark = if late_now == late { "" } else { "!" };
+            report += &format!("{ms:.2}:{}{mark} ", position.wrapping_sub(seen));
+            (seen, late) = (position, late_now);
+        }
+        std::hint::spin_loop();
+    }
+    println!("{report}");
+    Ok(())
+}
+
 fn set(device: &str, preamp: f32, noise: Option<f32>) -> std::io::Result<()> {
     let settings = SettingsFile::open_or_create(&device_key(device))?;
     settings.write(&Sound::new(noise, false, preamp, false, &[]));
@@ -71,12 +91,13 @@ fn state(device: &str) {
             });
             loudest.sort_by(f32::total_cmp);
             println!(
-                "{:?}, in use {}, frame {}, load {:.2} %, {} arrivals, peaks {loudest:.1?} dB",
+                "{:?}, in use {}, frame {}, load {:.2} %, {} arrivals, {} late, peaks {loudest:.1?} dB",
                 live.shape(),
                 live.is_in_use(),
                 live.position(),
                 live.load() * 100.0,
                 live.arrivals(),
+                live.late_answers(),
             );
         }
         Err(problem) => println!("no stream: {problem}"),
@@ -124,9 +145,10 @@ fn tone(
             live = live.or_else(|| Live::open(Scope::System, &device_key(playback_id)).ok());
             if let Some(live) = &live {
                 println!(
-                    "    load {:.3} %, frame {}",
+                    "    load {:.3} %, frame {}, {} late",
                     live.load() * 100.0,
-                    live.position()
+                    live.position(),
+                    live.late_answers()
                 );
             }
         }
