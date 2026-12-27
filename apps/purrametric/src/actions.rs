@@ -178,7 +178,7 @@ fn ask(
     .detach();
 }
 
-/// Shows up in the title bar once there is a new version.
+/// Shows up in the title bar once there is a new version, and after an update.
 pub fn update_button(cx: &App) -> Option<AnyElement> {
-    Updates::of(cx).read(cx).button(cx)
+    Some(Updates::of(cx).into_any_element())
 }

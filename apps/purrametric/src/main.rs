@@ -26,8 +26,19 @@ use crate::win::OnlyInstance;
 fn main() -> Result<()> {
     #[cfg(feature = "demo")]
     demo::use_own_folders();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| arguments.iter().any(|argument| argument == name);
+    if has("--start-with-windows") {
+        return Ok(autostart::set(true)?);
+    }
+    let update_problem = arguments
+        .iter()
+        .skip_while(|argument| *argument != "--update-problem")
+        .nth(1)
+        .cloned();
     let start = Start {
-        in_tray: std::env::args().any(|argument| argument == "--tray"),
+        in_tray: has("--tray"),
+        update_problem,
     };
     let Some(instance) = OnlyInstance::claim()? else {
         return Ok(());

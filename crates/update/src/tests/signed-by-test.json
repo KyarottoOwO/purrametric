@@ -1,0 +1,4 @@
+{
+  "manifest": "{\"schema\":1,\"version\":\"1.2.3\",\"notes\":\"**New**\\n- Something\",\"files\":{\"x86_64-pc-windows-msvc\":{\"name\":\"purrametric-1.2.3-setup.exe\",\"size\":36,\"sha256\":\"1bb07ac00054182404cef8e22775b6c7082fca7d645e002a7dd7c8bf3d2ef876\"},\"aarch64-pc-windows-msvc\":{\"name\":\"purrametric-1.2.3-setup.exe\",\"size\":36,\"sha256\":\"1bb07ac00054182404cef8e22775b6c7082fca7d645e002a7dd7c8bf3d2ef876\"}}}",
+  "signature": "untrusted comment: signature from minisign secret key\nRUT/LrxaHM+Q1edaWUHfMr3WUm+PocohCsoceGMWMemFbN1hUHYkYJ/rQ3xhKjd9uRoXMs7ErOuv0uauxKaqFiUngMXPittFmgw=\ntrusted comment: test\nRlxCF3w4VC92IkFLrlZxHyOh6W2ej19jQgCkuP+ezNDKz0X+YniuGDKjRQiBP3VCw5q96V5bh7GH/Caw0jORDA==\n"
+}

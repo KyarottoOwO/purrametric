@@ -2,6 +2,7 @@ pub mod drag;
 pub mod faders;
 pub mod graph;
 pub mod live;
+pub mod notes;
 pub mod number;
 pub mod pickers;
 pub mod popup;

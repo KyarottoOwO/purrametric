@@ -64,6 +64,8 @@ impl Global for Kept {}
 pub struct Start {
     /// Only shows the tray icon, as when starting with Windows.
     pub in_tray: bool,
+    /// Why Setup couldn't install a new version and started the old one again.
+    pub update_problem: Option<String>,
 }
 
 struct Desk {
@@ -98,6 +100,11 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
 
     let hosts = Hosts::new(events.clone())?;
     let studio = cx.new(|cx| Studio::new(hosts, events.clone(), cx));
+    if let Some(problem) = start.update_problem {
+        studio.update(cx, |studio, _| {
+            studio.warn(format!("The update didn't work. {problem}"));
+        });
+    }
     let library = cx.new(|_| Library::new(studio.clone()));
     let updates = Updates::start(studio.clone(), events.clone(), cx);
     let settings =
