@@ -16,6 +16,7 @@ pub fn built_in() -> Vec<Preset> {
             ..Eq::default()
         },
         noise: None,
+        pitch: None,
     };
     vec![
         preset("Flat", Vec::new()),

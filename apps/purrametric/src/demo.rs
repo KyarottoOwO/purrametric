@@ -252,6 +252,7 @@ fn own_presets() -> Vec<Preset> {
             ..chain::Eq::default()
         },
         noise: None,
+        pitch: None,
     };
     use FilterKind::{Bell, HighShelf, LowShelf};
     let mut presets = vec![sound(

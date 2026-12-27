@@ -6,22 +6,23 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, fence};
 
 use chain::filter::MAX_BANDS;
-use chain::{Band, FilterKind, NoiseMethod, Side, Slope};
+use chain::{Band, FilterKind, NoiseMethod, Pitch, Side, Slope};
 use dsp::Sound;
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 use crate::memory::{Mapping, Shared};
 
 /// Changes with the meaning of any field below. Files of another version are ignored.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const NOISE: u32 = 1;
 const GATE: u32 = 1 << 1;
 const PLUGINS: u32 = 1 << 2;
 /// DLLs from before there was a choice don't look at this and always use the light method.
 const LIGHT: u32 = 1 << 3;
+const PITCH: u32 = 1 << 4;
 
-const HEAD: usize = 4;
+const HEAD: usize = 5;
 const BAND: usize = 7;
 const WORDS: usize = HEAD + MAX_BANDS * BAND;
 
@@ -124,10 +125,12 @@ fn encode(sound: &Sound) -> [u32; WORDS] {
     words[0] = flag(sound.noise.is_some(), NOISE)
         | flag(sound.gate, GATE)
         | flag(sound.plugins, PLUGINS)
-        | flag(sound.method == NoiseMethod::Light, LIGHT);
+        | flag(sound.method == NoiseMethod::Light, LIGHT)
+        | flag(sound.pitch.is_some(), PITCH);
     words[1] = sound.bands().len() as u32;
     words[2] = sound.preamp.to_bits();
     words[3] = sound.noise.unwrap_or_default().to_bits();
+    words[4] = sound.pitch.unwrap_or_default().to_bits();
     let (places, _) = words[HEAD..].as_chunks_mut::<BAND>();
     for (place, band) in places.iter_mut().zip(sound.bands()) {
         *place = [
@@ -182,6 +185,7 @@ fn decode(words: &[u32; WORDS]) -> Sound {
     } else {
         NoiseMethod::Clear
     })
+    .with_pitch(has(PITCH).then(|| number(words[4], -Pitch::MAX_SEMITONES, Pitch::MAX_SEMITONES)))
 }
 
 #[cfg(test)]
@@ -201,6 +205,8 @@ mod tests {
         for method in NoiseMethod::ALL {
             let sound = Sound::new(Some(0.75), true, -4.5, true, &bands).with_method(method);
             assert_eq!(decode(&encode(&sound)), sound);
+            let shifted = sound.with_pitch(Some(-3.5));
+            assert_eq!(decode(&encode(&shifted)), shifted);
         }
     }
 
@@ -209,6 +215,11 @@ mod tests {
         for fill in [u32::MAX, 0x7fc0_0000, 12_345] {
             let sound = decode(&[fill; WORDS]);
             assert!(sound.preamp.is_finite());
+            assert!(
+                sound
+                    .pitch
+                    .is_none_or(|semitones| semitones.abs() <= Pitch::MAX_SEMITONES)
+            );
             assert!(sound.bands().iter().all(|b| *b == b.sanitized()));
         }
     }

@@ -420,7 +420,8 @@ impl Studio {
         let name = device.preset.as_deref()?;
         let (preset, _) = self.presets().find(|(preset, _)| preset.name == name)?;
         let is_changed = preset.eq != device.chain.eq
-            || (preset.noise).is_some_and(|noise| noise != device.chain.noise);
+            || (preset.noise).is_some_and(|noise| noise != device.chain.noise)
+            || (preset.pitch).is_some_and(|pitch| pitch != device.chain.pitch);
         Some((name, is_changed))
     }
 
@@ -434,6 +435,7 @@ impl Studio {
         self.edit_once(cx, |chain| {
             chain.eq = preset.eq.clone();
             chain.noise = preset.noise.unwrap_or(chain.noise);
+            chain.pitch = preset.pitch.unwrap_or(chain.pitch);
         });
         self.remember_preset(Some(preset.name));
         self.save_soon(cx);
@@ -447,19 +449,22 @@ impl Studio {
         }
     }
 
-    /// The selected device's EQ, under the name of the preset it came from.
+    /// The selected device's EQ and pitch, under the name of the preset it came from.
     pub fn sound_as_preset(&self) -> Preset {
         let name = self.current_preset().map_or("My sound", |(name, _)| name);
+        let chain = self.chain();
         Preset {
             name: name.to_owned(),
-            eq: self.chain().eq,
+            eq: chain.eq,
             noise: None,
+            pitch: Some(chain.pitch),
         }
     }
 
     /// A name for an imported preset that doesn't replace another sound of the user.
     pub fn free_name(&self, preset: &Preset) -> String {
-        let is_free = |name: &str| self.own_preset(name).is_none_or(|own| own.eq == preset.eq);
+        let is_same = |own: &Preset| own.eq == preset.eq && own.pitch == preset.pitch;
+        let is_free = |name: &str| self.own_preset(name).is_none_or(is_same);
         let numbered = (2..).map(|number| format!("{} {number}", preset.name));
         std::iter::once(preset.name.clone())
             .chain(numbered)
@@ -467,7 +472,7 @@ impl Studio {
             .expect("there are more numbers than presets")
     }
 
-    /// Saves the selected device's EQ as a preset. An own preset with this name is replaced.
+    /// Saves the selected device's EQ and pitch as a preset. An own preset with this name is replaced.
     pub fn save_as_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
         if name.is_empty() {

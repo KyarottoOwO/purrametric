@@ -13,12 +13,14 @@ pub enum Flow {
     Recording,
 }
 
-/// Everything done to a device's sound, in this order: noise suppression, EQ, plugins, output.
+/// Everything done to a device's sound, in this order: noise suppression, pitch, EQ, plugins,
+/// output.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Chain {
     pub enabled: bool,
     pub noise: Noise,
+    pub pitch: Pitch,
     pub eq: Eq,
     pub plugins: Vec<Plugin>,
     pub route: Route,
@@ -65,6 +67,35 @@ impl Default for Noise {
             strength: 0.8,
             gate: false,
         }
+    }
+}
+
+/// Makes a voice higher or lower without making it faster or slower.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pitch {
+    pub enabled: bool,
+    /// Higher when positive, from `-MAX_SEMITONES` to `MAX_SEMITONES`.
+    pub semitones: f32,
+}
+
+impl Pitch {
+    pub const MAX_SEMITONES: f32 = 12.0;
+
+    /// The shift in semitones while it changes the sound, `None` while it doesn't.
+    pub fn shift(&self) -> Option<f32> {
+        (self.enabled && self.semitones != 0.0).then_some(self.semitones)
+    }
+
+    /// Within range, for values read from files somebody else may have written.
+    pub fn sanitized(self) -> Pitch {
+        let semitones = if self.semitones.is_finite() {
+            self.semitones
+                .clamp(-Pitch::MAX_SEMITONES, Pitch::MAX_SEMITONES)
+        } else {
+            0.0
+        };
+        Pitch { semitones, ..self }
     }
 }
 
@@ -148,6 +179,9 @@ pub struct Preset {
     pub eq: Eq,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<Noise>,
+    /// Left as it is on the device when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<Pitch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
