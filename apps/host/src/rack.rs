@@ -265,6 +265,8 @@ struct Loaded {
     latency_frames: u32,
     /// Tells whether the state on disk is still the plugin's.
     saved: Option<u64>,
+    /// The file has a state that couldn't be loaded.
+    has_unread_file: bool,
     save_at: Option<Instant>,
     restart_at: Option<Instant>,
     restarts_in_vain: u32,
@@ -572,6 +574,7 @@ impl Slot {
                 suspect,
                 latency_frames: 0,
                 saved: None,
+                has_unread_file: false,
                 save_at: None,
                 restart_at: None,
                 restarts_in_vain: 0,
@@ -630,8 +633,7 @@ impl Slot {
         }
     }
 
-    /// Goes back to the saved state. One that doesn't work is kept in a file next to it, since
-    /// the plugin's next save takes its place.
+    /// Goes back to the saved state.
     fn restore(&mut self) {
         let Some(loaded) = &mut self.loaded else {
             return;
@@ -644,23 +646,27 @@ impl Slot {
             loaded.suspect.run(|| loaded.plugin.restore(&state))?;
             loaded.saved = Some(fingerprint(&state));
             loaded.save_at = None;
+            loaded.has_unread_file = false;
             Ok(())
         });
         if let Err(problem) = restored {
+            loaded.has_unread_file = true;
             let name = &self.wanted.name;
             eprintln!("The settings of {name} couldn't be loaded: {problem:#}");
-            if let Err(problem) = fs::copy(&path, path.with_extension("broken.state")) {
-                eprintln!("They couldn't be set aside either: {problem}");
-            }
         }
     }
 
-    /// Writes the plugin's state to disk if it isn't there already.
+    /// Writes the plugin's state to disk if it isn't there already. A file that couldn't be loaded
+    /// stays until the user changes something, and is then kept next to the new one.
     fn save(&mut self, shared: &Shared) {
         let Some(loaded) = &mut self.loaded else {
             return;
         };
+        loaded.hear_news();
         let was_edited = loaded.save_at.take().is_some();
+        if loaded.has_unread_file && !was_edited {
+            return;
+        }
         let saved = loaded.suspect.run(|| -> Result<()> {
             if was_edited {
                 loaded.flush_edits(shared)?;
@@ -668,7 +674,12 @@ impl Slot {
             let state = loaded.plugin.save()?;
             let fingerprint = fingerprint(&state);
             if loaded.saved != Some(fingerprint) {
-                write_whole(&plugin_state_file(&self.wanted.id), &state)?;
+                let path = plugin_state_file(&self.wanted.id);
+                if loaded.has_unread_file {
+                    fs::copy(&path, path.with_extension("broken.state"))?;
+                    loaded.has_unread_file = false;
+                }
+                write_whole(&path, &state)?;
                 loaded.saved = Some(fingerprint);
             }
             Ok(())
