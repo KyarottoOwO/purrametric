@@ -1,5 +1,5 @@
 use chain::filter::MAX_BANDS;
-use chain::{Band, Chain};
+use chain::{Band, Chain, NoiseMethod};
 
 /// The part of a [`Chain`] the audio thread needs, in a fixed size so it can be copied there
 /// without allocating.
@@ -7,6 +7,7 @@ use chain::{Band, Chain};
 pub struct Sound {
     /// How much noise to remove, from 0 to 1. Off when `None`.
     pub noise: Option<f32>,
+    pub method: NoiseMethod,
     pub gate: bool,
     /// dB.
     pub preamp: f32,
@@ -35,12 +36,18 @@ impl Sound {
         kept[..band_count].copy_from_slice(&bands[..band_count]);
         Sound {
             noise,
+            method: NoiseMethod::default(),
             gate,
             preamp,
             plugins,
             bands: kept,
             band_count,
         }
+    }
+
+    pub fn with_method(mut self, method: NoiseMethod) -> Sound {
+        self.method = method;
+        self
     }
 
     pub fn of(chain: &Chain) -> Sound {
@@ -61,6 +68,7 @@ impl Sound {
             chain.plugins.iter().any(|plugin| plugin.enabled),
             if is_eq_on { &chain.eq.bands } else { &[] },
         )
+        .with_method(chain.noise.method)
     }
 
     pub fn bands(&self) -> &[Band] {

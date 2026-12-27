@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 chain.workspace = true
+dpdfnet.workspace = true
 rnnoise.workspace = true

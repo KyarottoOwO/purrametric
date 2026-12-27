@@ -1,8 +1,10 @@
+use chain::NoiseMethod;
+
 use crate::noise::{Controls, Suppressor};
 use crate::{Equalizer, Ramp, Sound};
 
 const FADE_SECONDS: f64 = 0.02;
-/// What the model needs to hear before it tells voice from noise.
+/// What a network needs to hear before it tells voice from noise.
 const LISTENING_SECONDS: f64 = 0.05;
 
 /// Noise suppression followed by the EQ, for one stream. Follows changes of the settings without
@@ -10,36 +12,33 @@ const LISTENING_SECONDS: f64 = 0.05;
 ///
 /// Only [`Processor::new`] allocates.
 pub struct Processor {
+    /// One for each method. Only while one takes over from the other do both work.
+    stages: [NoiseStage; NoiseMethod::ALL.len()],
+    eq: Equalizer,
+    block_len: usize,
+}
+
+struct NoiseStage {
+    method: NoiseMethod,
     channels: usize,
-    noise: Suppressor,
+    suppressor: Suppressor,
     controls: Controls,
     /// 0 is the original sound, 1 the one without noise.
-    noise_mix: Ramp,
-    is_noise_on: bool,
+    mix: Ramp,
+    is_on: bool,
     listening_frames: usize,
     frames_until_mixed: usize,
     original: Box<[f32]>,
-    eq: Equalizer,
 }
 
 impl Processor {
     /// `usual_block` is how many frames most calls of [`Processor::process`] will bring.
     pub fn new(sample_rate: u32, channels: usize, usual_block: usize, sound: &Sound) -> Processor {
-        let rate = f64::from(sample_rate);
-        let is_noise_on = sound.noise.is_some();
+        let stage = |method| NoiseStage::new(method, sample_rate, channels, usual_block, sound);
         let mut processor = Processor {
-            channels,
-            noise: Suppressor::new(sample_rate, channels, usual_block),
-            controls: Controls {
-                strength: 0.0,
-                has_gate: false,
-            },
-            noise_mix: Ramp::new(if is_noise_on { 1.0 } else { 0.0 }, rate, FADE_SECONDS),
-            is_noise_on,
-            listening_frames: (LISTENING_SECONDS * rate) as usize,
-            frames_until_mixed: 0,
-            original: vec![0.0; usual_block * channels].into_boxed_slice(),
-            eq: Equalizer::new(rate, channels),
+            stages: NoiseMethod::ALL.map(stage),
+            eq: Equalizer::new(f64::from(sample_rate), channels),
+            block_len: usual_block * channels,
         };
         processor.set(sound);
         processor.eq.settle();
@@ -47,67 +46,103 @@ impl Processor {
     }
 
     pub fn set(&mut self, sound: &Sound) {
-        let was_idle = self.is_noise_idle();
-        self.is_noise_on = sound.noise.is_some();
-        if let Some(strength) = sound.noise {
-            self.controls = Controls {
-                strength,
-                has_gate: sound.gate,
-            };
-            self.noise_mix.set(1.0);
-            if was_idle {
-                self.noise.reset();
-                self.frames_until_mixed = self.noise.latency_frames() + self.listening_frames;
-            }
-        } else {
-            self.noise_mix.set(0.0);
+        for stage in &mut self.stages {
+            stage.set(sound);
         }
         self.eq.set(sound.preamp, sound.bands());
     }
 
     /// How much later the sound comes out with the settings it has now.
     pub fn latency_frames(&self) -> usize {
-        if self.is_noise_on {
-            self.noise.latency_frames()
-        } else {
-            0
-        }
+        (self.stages.iter().filter(|stage| stage.is_on))
+            .map(|stage| stage.suppressor.latency_frames())
+            .sum()
     }
 
     /// Forgets the sound so far, for when a stream starts again.
     pub fn reset(&mut self) {
-        self.noise.reset();
+        for stage in &mut self.stages {
+            stage.suppressor.reset();
+        }
         self.eq.reset();
     }
 
     pub fn process(&mut self, interleaved: &mut [f32]) {
-        for block in interleaved.chunks_mut(self.original.len()) {
-            if !self.is_noise_idle() {
-                self.suppress_noise(block);
+        for block in interleaved.chunks_mut(self.block_len) {
+            for stage in &mut self.stages {
+                if !stage.is_idle() {
+                    stage.process(block);
+                }
             }
             self.eq.process(block);
         }
     }
+}
 
-    fn is_noise_idle(&self) -> bool {
-        !self.is_noise_on && self.noise_mix.is_at(0.0)
+impl NoiseStage {
+    fn new(
+        method: NoiseMethod,
+        sample_rate: u32,
+        channels: usize,
+        usual_block: usize,
+        sound: &Sound,
+    ) -> NoiseStage {
+        let rate = f64::from(sample_rate);
+        let is_on = sound.noise.is_some() && sound.method == method;
+        NoiseStage {
+            method,
+            channels,
+            suppressor: Suppressor::new(method, sample_rate, channels, usual_block),
+            controls: Controls {
+                strength: 0.0,
+                has_gate: false,
+            },
+            mix: Ramp::new(if is_on { 1.0 } else { 0.0 }, rate, FADE_SECONDS),
+            is_on,
+            listening_frames: (LISTENING_SECONDS * rate) as usize,
+            frames_until_mixed: 0,
+            original: vec![0.0; usual_block * channels].into_boxed_slice(),
+        }
     }
 
-    fn suppress_noise(&mut self, block: &mut [f32]) {
-        if self.noise_mix.is_at(1.0) {
-            self.noise.process(block, self.controls);
+    fn set(&mut self, sound: &Sound) {
+        let was_idle = self.is_idle();
+        let strength = sound.noise.filter(|_| sound.method == self.method);
+        self.is_on = strength.is_some();
+        let Some(strength) = strength else {
+            self.mix.set(0.0);
+            return;
+        };
+        self.controls = Controls {
+            strength,
+            has_gate: sound.gate,
+        };
+        self.mix.set(1.0);
+        if was_idle {
+            self.suppressor.reset();
+            self.frames_until_mixed = self.suppressor.latency_frames() + self.listening_frames;
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.is_on && self.mix.is_at(0.0)
+    }
+
+    fn process(&mut self, block: &mut [f32]) {
+        if self.mix.is_at(1.0) {
+            self.suppressor.process(block, self.controls);
             return;
         }
         let original = &mut self.original[..block.len()];
         original.copy_from_slice(block);
-        self.noise.process(block, self.controls);
+        self.suppressor.process(block, self.controls);
         let frames = block.chunks_exact_mut(self.channels);
         for (frame, original) in frames.zip(original.chunks_exact(self.channels)) {
             let mix = if self.frames_until_mixed > 0 {
                 self.frames_until_mixed -= 1;
                 0.0
             } else {
-                self.noise_mix.next_gain()
+                self.mix.next_gain()
             };
             for (sample, original) in frame.iter_mut().zip(original) {
                 *sample = original + mix * (*sample - original);
@@ -161,7 +196,8 @@ mod tests {
         for (i, block) in output.chunks_mut(480).enumerate() {
             if i % 20 == 0 {
                 let noise = (i % 40 == 0).then_some(0.0);
-                processor.set(&Sound::new(noise, false, 0.0, false, &[]));
+                let method = NoiseMethod::ALL[i / 40 % 2];
+                processor.set(&Sound::new(noise, false, 0.0, false, &[]).with_method(method));
             }
             processor.process(block);
         }

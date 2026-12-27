@@ -1,6 +1,6 @@
-use crate::noise::HOP;
+use crate::cleaner::HOP;
 
-/// How sure the model has to be that somebody speaks to open the gate, and to keep it open.
+/// How much of the sound has to be voice to open the gate, and to keep it open.
 const OPENS_ABOVE: f32 = 0.6;
 const STAYS_OPEN_ABOVE: f32 = 0.3;
 const HOPS_HELD_OPEN: u32 = 25;
@@ -23,15 +23,17 @@ impl VoiceGate {
         }
     }
 
-    /// `voice` was computed from sound newer than the hop, so the gate opens ahead of a word.
-    pub fn apply(&mut self, is_on: bool, voice: f32, hop: &mut [f32; HOP]) {
+    /// `voice` was computed from sound newer than the hops, so the gate opens ahead of a word.
+    pub fn apply(&mut self, is_on: bool, voice: f32, hops: &mut [[f32; HOP]]) {
         let target = if is_on { self.follow(voice) } else { 1.0 };
         if self.gain == 1.0 && target == 1.0 {
             return;
         }
         let step = (target - self.gain) / HOP as f32;
-        for (i, sample) in hop.iter_mut().enumerate() {
-            *sample *= self.gain + step * (i + 1) as f32;
+        for hop in hops {
+            for (i, sample) in hop.iter_mut().enumerate() {
+                *sample *= self.gain + step * (i + 1) as f32;
+            }
         }
         self.gain = target;
     }

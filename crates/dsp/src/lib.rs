@@ -1,5 +1,6 @@
 //! Real-time processing: nothing here allocates, locks or blocks once it has been created.
 
+mod cleaner;
 mod eq;
 mod gate;
 mod noise;

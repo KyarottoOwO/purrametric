@@ -24,10 +24,33 @@ pub struct Chain {
     pub route: Route,
 }
 
+/// How voices are told from noise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseMethod {
+    /// DPDFNet: leaves voices whole, but needs more of the processor and delays the sound more.
+    #[default]
+    Clear,
+    /// RNNoise.
+    Light,
+}
+
+impl NoiseMethod {
+    pub const ALL: [NoiseMethod; 2] = [NoiseMethod::Clear, NoiseMethod::Light];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            NoiseMethod::Clear => "Clear",
+            NoiseMethod::Light => "Light",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Noise {
     pub enabled: bool,
+    pub method: NoiseMethod,
     /// 0 keeps the sound as it is, 1 removes as much noise as it can.
     pub strength: f32,
     /// Also mutes whatever is left while nobody speaks.
@@ -38,6 +61,7 @@ impl Default for Noise {
     fn default() -> Self {
         Noise {
             enabled: false,
+            method: NoiseMethod::default(),
             strength: 0.8,
             gate: false,
         }

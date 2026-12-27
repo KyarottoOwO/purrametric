@@ -8,5 +8,6 @@ pub mod store;
 
 pub use filter::{Band, FilterKind, MAX_BANDS, Section, Side, Slope};
 pub use model::{
-    Chain, DeviceSettings, Eq, Flow, Noise, Plugin, PluginFormat, Preset, Route, Settings, Theme,
+    Chain, DeviceSettings, Eq, Flow, Noise, NoiseMethod, Plugin, PluginFormat, Preset, Route,
+    Settings, Theme,
 };

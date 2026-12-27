@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, fence};
 
 use chain::filter::MAX_BANDS;
-use chain::{Band, FilterKind, Side, Slope};
+use chain::{Band, FilterKind, NoiseMethod, Side, Slope};
 use dsp::Sound;
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
@@ -18,6 +18,8 @@ const VERSION: u32 = 1;
 const NOISE: u32 = 1;
 const GATE: u32 = 1 << 1;
 const PLUGINS: u32 = 1 << 2;
+/// DLLs from before there was a choice don't look at this and always use the light method.
+const LIGHT: u32 = 1 << 3;
 
 const HEAD: usize = 4;
 const BAND: usize = 7;
@@ -119,8 +121,10 @@ fn everything_shared() -> u32 {
 fn encode(sound: &Sound) -> [u32; WORDS] {
     let mut words = [0; WORDS];
     let flag = |is_set: bool, bit: u32| if is_set { bit } else { 0 };
-    words[0] =
-        flag(sound.noise.is_some(), NOISE) | flag(sound.gate, GATE) | flag(sound.plugins, PLUGINS);
+    words[0] = flag(sound.noise.is_some(), NOISE)
+        | flag(sound.gate, GATE)
+        | flag(sound.plugins, PLUGINS)
+        | flag(sound.method == NoiseMethod::Light, LIGHT);
     words[1] = sound.bands().len() as u32;
     words[2] = sound.preamp.to_bits();
     words[3] = sound.noise.unwrap_or_default().to_bits();
@@ -173,6 +177,11 @@ fn decode(words: &[u32; WORDS]) -> Sound {
         has(PLUGINS),
         &bands[..count],
     )
+    .with_method(if has(LIGHT) {
+        NoiseMethod::Light
+    } else {
+        NoiseMethod::Clear
+    })
 }
 
 #[cfg(test)]
@@ -189,8 +198,10 @@ mod tests {
                     .with_slope(Slope::ALL[i % Slope::ALL.len()])
             })
             .collect();
-        let sound = Sound::new(Some(0.75), true, -4.5, true, &bands);
-        assert_eq!(decode(&encode(&sound)), sound);
+        for method in NoiseMethod::ALL {
+            let sound = Sound::new(Some(0.75), true, -4.5, true, &bands).with_method(method);
+            assert_eq!(decode(&encode(&sound)), sound);
+        }
     }
 
     #[test]

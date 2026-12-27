@@ -1,6 +1,6 @@
 //! Noise suppression and the equalizer.
 
-use chain::{Band, Chain, FilterKind, MAX_BANDS, Side, Slope};
+use chain::{Band, Chain, FilterKind, MAX_BANDS, NoiseMethod, Side, Slope};
 use gpui::{prelude::*, *};
 
 use super::{Menu, Rack, SIDE};
@@ -39,6 +39,7 @@ impl Rack {
             .child(
                 self.header()
                     .child(self.title("Noise suppression"))
+                    .child(self.method_buttons(chain.noise.method, cx))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -72,6 +73,33 @@ impl Rack {
         };
         self.module("noise module", path, content, cx)
             .into_any_element()
+    }
+
+    fn method_buttons(&self, chosen: NoiseMethod, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let buttons = NoiseMethod::ALL.map(|method| {
+            let is_chosen = method == chosen;
+            let about = match method {
+                NoiseMethod::Clear => "Keeps your voice whole. Adds about 60 ms of delay",
+                NoiseMethod::Light => {
+                    "Uses less of the processor and adds about 20 ms, but can swallow quiet words"
+                }
+            };
+            button(method.name(), Look::Plain, cx)
+                .px(px(9.0))
+                .h(px(24.0))
+                .rounded(px(5.0))
+                .role(Role::RadioButton)
+                .aria_label(format!("{} noise suppression", method.name()))
+                .aria_selected(is_chosen)
+                .tooltip(tip(about))
+                .when(is_chosen, |button| button.bg(p.hover).text_color(p.text))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |chain| chain.noise.method = method);
+                }))
+                .child(method.name())
+        });
+        div().flex().gap(px(2.0)).ml(px(4.0)).children(buttons)
     }
 
     pub(super) fn equalizer(&self, chain: &Chain, cx: &mut Context<Self>) -> impl IntoElement {

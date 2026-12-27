@@ -10,7 +10,7 @@ Windows, for all your programs at once. Free and open source, written in Rust.
 ## What it does
 
 - **Removes noise first**, then runs the equalizer and your plugins, so neither of them makes the
-  noise louder.
+  noise louder. *Clear* keeps voices whole, *Light* needs less of the processor and adds less delay.
 - **Works everywhere.** Your programs keep using the same microphone and speakers. There is nothing
   to choose in Discord, games or your browser.
 - **Equalizer** with a curve you drag, or plain sliders if you prefer those. Up to 64 bands, and you
@@ -39,6 +39,8 @@ A click on the icon next to the clock opens a small window with your devices and
   exclusive mode) go past every equalizer of this kind.
 - **Plugins and the virtual microphone need Purrametric running.** Noise suppression and the
   equalizer work without it.
+- **Noise suppression delays the sound**, by about 60 ms with *Clear* and 20 ms with *Light*. If
+  you hear crackling on a slow PC, choose *Light*.
 - **Plugins add a small delay**, about one block of sound (usually 10 ms) plus their own. Some
   virtual devices need a block or two more.
 - **Coming from Equalizer APO?** Purrametric takes its place on the devices you turn on, so the sound
@@ -72,7 +74,8 @@ Windows lets each audio device have effects, which its audio engine runs itself.
 never run in there: a bug in one could silence the whole PC. The effect hands blocks of sound to a
 separate program through shared memory instead, and goes on without it when an answer comes late.
 
-The noise suppression is [RNNoise](https://jmvalin.ca/demo/rnnoise/).
+The noise suppression is [DPDFNet](https://github.com/ceva-ip/DPDFNet) by Ceva, run by an engine
+of our own, or [RNNoise](https://jmvalin.ca/demo/rnnoise/).
 
 ## Privacy
 

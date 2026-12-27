@@ -985,6 +985,7 @@ name = "dsp"
 version = "0.1.0"
 dependencies = [
  "chain",
+ "dpdfnet",
  "rnnoise",
 ]
 
