@@ -35,6 +35,9 @@ pub struct FakePlaces {
 #[derive(Default)]
 pub struct Log {
     delays: Vec<f64>,
+    waits: Vec<f64>,
+    /// How long the sound at each gap had waited to be played.
+    waits_at_gaps: Vec<f64>,
     gaps: u32,
 }
 
@@ -85,7 +88,11 @@ impl Clock {
 }
 
 impl Log {
-    pub fn played(&mut self, delay: Option<f64>, gaps: u32) {
+    pub fn played(&mut self, waited: f64, delay: Option<f64>, gaps: u32) {
+        self.waits.push(waited);
+        if gaps > self.gaps {
+            self.waits_at_gaps.push(waited);
+        }
         self.delays.extend(delay);
         self.gaps = gaps;
     }
@@ -379,6 +386,19 @@ fn sound_arrives_whole_and_on_time() {
         at(1.0),
         log.gaps
     );
+    let mut waits = log.waits.clone();
+    waits.sort_by(f64::total_cmp);
+    let usual = waits[waits.len() / 2];
+    println!(
+        "sound came late by at most {:.1} ms",
+        (waits[waits.len() - 1] - usual) * 1e3
+    );
+    for wait in &log.waits_at_gaps {
+        println!(
+            "a gap with sound that came {:.1} ms late",
+            (wait - usual) * 1e3
+        );
+    }
     let (before, after) = (before.lock().unwrap(), after.lock().unwrap());
     let travels: Vec<f64> = (after.ticks.iter())
         .filter(|tick| **tick > steady_from && **tick < steady_until)
@@ -536,6 +556,32 @@ fn monitoring_follows_the_output() {
     assert!((heard.lock().unwrap().level - LEVEL as f32).abs() < 0.002);
     stage.set_output(None);
     assert!(matches!(next(&reports), Routing::Failed { .. }));
+    drop(router);
+}
+
+/// Listening in goes back into the stand-in for the microphone here, so it has to be very quiet.
+#[test]
+#[ignore = "plays into virtual devices"]
+fn the_virtual_microphone_goes_on_without_an_ear() {
+    let stage = Stage::new();
+    stage.write_settings(&Sound::new(None, false, -40.0, false, &[]));
+    let _signal = play_signal(&stage.microphone, Signal::Tone);
+    let (_target, heard) = listen(&stage.cable().playback);
+    let is_whole = || (heard.lock().unwrap().level / LEVEL as f32 - 0.01).abs() < 0.002;
+
+    stage.set_output(Some(&stage.microphone));
+    let (router, reports) = stage.start(&stage.microphone, feed(true));
+    assert_eq!(next(&reports), Routing::Running);
+    sleep(Duration::from_secs(2));
+    assert!(is_whole());
+    stage.set_output(None);
+    assert!(matches!(next(&reports), Routing::Failed { .. }));
+    assert!(is_whole());
+    stage.set_output(Some(&stage.microphone));
+    assert_eq!(next(&reports), Routing::Running);
+    sleep(Duration::from_secs(2));
+    assert!(is_whole());
+    assert!(stage.places.log.lock().unwrap().gaps < 4);
     drop(router);
 }
 

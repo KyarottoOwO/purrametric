@@ -2,6 +2,7 @@
 
 use devices::stream::{CHANNELS, Playback, SAMPLE_RATE};
 use dsp::Stretch;
+use link::Event;
 use windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED;
 use windows::core::Result;
 
@@ -10,8 +11,8 @@ const RATE: f64 = SAMPLE_RATE as f64;
 /// that turns out to be too little again and again, and shrinks when it was enough for long.
 const LEAST_RESERVE: f64 = 0.005 * RATE;
 const MOST_RESERVE: f64 = 0.040 * RATE;
-const OFTEN_SECONDS: f64 = 60.0;
-const LONG_SECONDS: f64 = 600.0;
+const OFTEN_SECONDS: f64 = 600.0;
+const LONG_SECONDS: f64 = 3600.0;
 /// Time in which a step between two pieces of sound that don't belong together fades out.
 const STEP_SECONDS: f64 = 0.003;
 const INAUDIBLE: f32 = 1e-6;
@@ -98,6 +99,22 @@ impl Output {
             }
         }
         Ok(queued.unheard.map(|unheard| waited + unheard / RATE))
+    }
+
+    /// Set when [`Output::look`] should be called, while there is something to learn from it.
+    pub fn wants_look(&self) -> Option<&Event> {
+        (self.is_started && self.pace.is_measuring()).then(|| self.playback.fetched())
+    }
+
+    /// Sees how much is on its way right after the device has fetched, which is the most there
+    /// ever is.
+    pub fn look(&mut self) -> Result<()> {
+        let queued = self.playback.queued()?;
+        if let Some(unheard) = queued.unheard {
+            let on_the_way = unheard - f64::from(queued.in_buffer);
+            self.pace.on_the_way.saw(on_the_way, 0.0);
+        }
+        Ok(())
     }
 
     /// How often sound was missing or had to be left out.
@@ -192,7 +209,11 @@ struct Pace {
     /// How long after recording sound usually arrives here.
     usual_wait: f64,
     waits_seen: f64,
-    dips: Dips,
+    /// Frames that have left the buffer and aren't heard yet. As many more as the device fetches
+    /// at once right after it did.
+    on_the_way: Peak,
+    /// Frames by which sound arrives here later than usual.
+    lateness: Peak,
     /// How much faster the recording device's clock runs.
     drift: f64,
 }
@@ -233,9 +254,14 @@ impl Pace {
             age: 0.0,
             usual_wait: 0.0,
             waits_seen: 0.0,
-            dips: Dips::new(period),
+            on_the_way: Peak::new(period),
+            lateness: Peak::new(period),
             drift: 0.0,
         }
+    }
+
+    fn is_measuring(&self) -> bool {
+        matches!(self.phase, Phase::Measuring | Phase::MeasuringAgain)
     }
 
     fn is_starting(&self) -> bool {
@@ -257,7 +283,7 @@ impl Pace {
             self.calm = 0.0;
             self.enter(Phase::MeasuringAgain);
         }
-        let late = self.lateness(waited);
+        let late = self.frames_late(waited);
         cut(late - self.reserve - self.period / 2.0)
     }
 
@@ -265,9 +291,11 @@ impl Pace {
         self.phase = phase;
         self.age = 0.0;
         if phase == Phase::Steady {
-            self.dips.settle();
+            self.on_the_way.settle();
+            self.lateness.settle();
         } else {
-            self.dips = Dips::new(self.period);
+            self.on_the_way = Peak::new(self.period);
+            self.lateness = Peak::new(self.period);
         }
     }
 
@@ -292,8 +320,9 @@ impl Pace {
             self.enter(Phase::Steady);
         }
 
-        let late = self.lateness(moment.waited);
-        let excess = moment.unheard + late - self.dips.deepest - self.reserve;
+        let late = self.frames_late(moment.waited);
+        let deepest_dip = self.on_the_way.height + self.lateness.height;
+        let excess = moment.unheard + late - deepest_dip - self.reserve;
         if excess.abs() > worth_a_cut {
             // Whatever the clock says, there has to be something left to play.
             let most = (moment.in_buffer + late - self.reserve).max(0.0);
@@ -318,12 +347,12 @@ impl Pace {
         self.waits_seen = (self.waits_seen + moment.passed).min(MEMORY_SECONDS);
         self.usual_wait += (moment.waited - self.usual_wait) * moment.passed / self.waits_seen;
         let on_the_way = moment.unheard - moment.in_buffer;
-        self.dips
-            .saw(on_the_way + self.lateness(moment.waited), moment.passed);
+        self.on_the_way.saw(on_the_way, moment.passed);
+        let late = self.frames_late(moment.waited);
+        self.lateness.saw(late, moment.passed);
     }
 
-    /// Frames by which sound arrives here later than usual.
-    fn lateness(&self, waited: f64) -> f64 {
+    fn frames_late(&self, waited: f64) -> f64 {
         (waited - self.usual_wait) * RATE
     }
 }
@@ -336,22 +365,20 @@ fn cut(excess: f64) -> Advice {
     }
 }
 
-/// How far the buffer falls below what is waiting to be heard, in frames. That goes up and down:
-/// the device fetches many frames at once, and sound arrives here sooner or later. Only the deepest
-/// dip tells how close to empty the buffer gets.
-struct Dips {
+/// The highest value there usually is.
+struct Peak {
     period: f64,
-    deepest: f64,
-    /// The deepest in each of the last few seconds, newest first.
+    height: f64,
+    /// The highest in each of the last few seconds, newest first.
     recent: [f64; 3],
     seconds: f64,
 }
 
-impl Dips {
-    fn new(period: f64) -> Dips {
-        Dips {
+impl Peak {
+    fn new(period: f64) -> Peak {
+        Peak {
             period,
-            deepest: 0.0,
+            height: 0.0,
             recent: [f64::NEG_INFINITY; 3],
             seconds: 0.0,
         }
@@ -359,13 +386,13 @@ impl Dips {
 
     /// Goes by what was seen so far.
     fn settle(&mut self) {
-        self.deepest = self.recent[0];
-        self.recent = [self.deepest; 3];
+        self.height = self.recent[0];
+        self.recent = [self.height; 3];
         self.seconds = 0.0;
     }
 
-    fn saw(&mut self, dip: f64, passed: f64) {
-        self.recent[0] = self.recent[0].max(dip);
+    fn saw(&mut self, value: f64, passed: f64) {
+        self.recent[0] = self.recent[0].max(value);
         self.seconds += passed;
         if self.seconds < 1.0 {
             return;
@@ -378,10 +405,10 @@ impl Dips {
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        if lowest > self.deepest {
-            self.deepest = lowest;
-        } else if highest < self.deepest - 1.5 * self.period {
-            self.deepest = highest;
+        if lowest > self.height {
+            self.height = lowest;
+        } else if highest < self.height - 1.5 * self.period {
+            self.height = highest;
         }
         self.recent = [f64::NEG_INFINITY, self.recent[0], self.recent[1]];
         self.seconds = 0.0;
@@ -395,7 +422,7 @@ mod tests {
     /// Two devices that fetch and bring 10 ms at a time, with clocks that differ by `drift`, for a
     /// thread that wakes up late now and then. Returns the lowest and highest delay once settled,
     /// and the number of gaps.
-    fn simulate(drift: f64, seconds: f64) -> (f64, f64, u32) {
+    fn simulate(drift: f64, offset: f64, seconds: f64) -> (f64, f64, u32) {
         const PERIOD: f64 = 480.0;
         const TRAVEL: f64 = 700.0;
         let mut pace = Pace::new(PERIOD);
@@ -412,7 +439,7 @@ mod tests {
             } * late;
             let recorded_at = block as f64 * PERIOD / RATE / (1.0 + drift);
             let now = recorded_at + 0.012 + late;
-            let fetched = ((now * RATE + 123.0) / PERIOD).floor() * PERIOD;
+            let fetched = ((now * RATE + offset) / PERIOD).floor() * PERIOD;
             let moment = Moment {
                 waited: now - recorded_at,
                 in_buffer: (written - fetched).max(0.0),
@@ -423,6 +450,9 @@ mod tests {
                 gaps += u32::from(moment.in_buffer == 0.0);
                 let delay = moment.waited + moment.unheard / RATE;
                 (lowest, highest) = (lowest.min(delay), highest.max(delay));
+            }
+            if pace.is_measuring() {
+                pace.on_the_way.saw(TRAVEL + offset, 0.0);
             }
             written += match pace.advice(moment) {
                 Advice::Play { speed } => PERIOD / speed,
@@ -436,11 +466,13 @@ mod tests {
 
     #[test]
     fn the_delay_stays_the_same_for_an_hour() {
-        for drift in [0.0, 5e-6, 100e-6, -200e-6, 500e-6] {
-            let (lowest, highest, gaps) = simulate(drift, 3600.0);
+        let drifts = [0.0, 5e-6, -5e-6, 100e-6, -200e-6, 500e-6];
+        for (i, drift) in drifts.into_iter().cycle().take(24).enumerate() {
+            let offset = 20.0 * i as f64;
+            let (lowest, highest, gaps) = simulate(drift, offset, 3600.0);
             let range = format!("{:.2} to {:.2} ms at {drift}", lowest * 1e3, highest * 1e3);
             assert_eq!(gaps, 0, "{range}");
-            assert!(highest - lowest < 0.009, "{range}");
+            assert!(highest - lowest < 0.002, "{range}");
             println!("{range}");
         }
     }

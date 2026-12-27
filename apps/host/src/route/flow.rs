@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use devices::Com;
 use devices::stream::{CHANNELS, Capture, Packet, SAMPLE_RATE, Trouble, now};
@@ -22,7 +23,7 @@ use crate::rack::{MAX_BLOCK, RackAudio};
 /// Devices bring 10 ms at a time.
 const USUAL_BLOCK: usize = SAMPLE_RATE as usize / 100;
 /// A microphone that records brings sound all the time, even when it is quiet.
-const PATIENCE_MS: u32 = 2_000;
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Only one of these runs per device and process.
 const LIVE_OWNER: u32 = 1;
@@ -254,13 +255,19 @@ impl Way {
             log,
         };
         let microphone = |error| Fault::Microphone(Trouble::from(&error));
+        let output = |error| Fault::Output(Trouble::from(&error));
         capture.start().map_err(microphone)?;
         let mut is_playing = false;
+        let mut last_sound = Instant::now();
         loop {
-            match Event::wait_any(&[stop, capture.ready()], Some(PATIENCE_MS)) {
-                Ok(Wait::Set(1)) => {}
-                Ok(Wait::Set(_)) => return Ok(()),
-                Ok(Wait::TimedOut) | Err(_) => return Err(Fault::Silent),
+            match path.wait(stop, capture.ready()) {
+                Ok(Wait::Set(0)) => return Ok(()),
+                Ok(Wait::Set(1)) => last_sound = Instant::now(),
+                Ok(Wait::Set(_)) if last_sound.elapsed() < PATIENCE => {
+                    path.look().map_err(output)?;
+                    continue;
+                }
+                _ => return Err(Fault::Silent),
             }
             path.handover.take(&mut path.second);
             let mut result = Ok(());
@@ -270,7 +277,7 @@ impl Way {
                 }
             });
             read.map_err(microphone)?;
-            result.map_err(|error| Fault::Output(Trouble::from(&error)))?;
+            result.map_err(output)?;
             if !is_playing {
                 is_playing = true;
                 playing.set();
@@ -294,6 +301,30 @@ struct Path {
 }
 
 impl Path {
+    /// 0 for `stop`, 1 for `recorded`, more when an output wants to look.
+    fn wait(&self, stop: &Event, recorded: &Event) -> io::Result<Wait> {
+        let second = self.second.as_ref().and_then(Output::wants_look);
+        let mut events = [stop; 4];
+        let mut count = 1;
+        for event in [Some(recorded), self.output.wants_look(), second]
+            .into_iter()
+            .flatten()
+        {
+            events[count] = event;
+            count += 1;
+        }
+        Event::wait_any(&events[..count], Some(PATIENCE.as_millis() as u32))
+    }
+
+    fn look(&mut self) -> WindowsResult<()> {
+        if let Some(second) = &mut self.second
+            && second.look().is_err()
+        {
+            self.handover.is_broken.store(true, Release);
+        }
+        self.output.look()
+    }
+
     fn pass_on(&mut self, packet: Packet) -> WindowsResult<()> {
         #[cfg(test)]
         let packet = match &mut self.clock {
@@ -307,10 +338,13 @@ impl Path {
             if let Some(effects) = &mut self.effects {
                 effects.process(block, self.is_mono);
             }
-            let _delay = self.output.play(block, now() - recorded_at)?;
+            let waited = now() - recorded_at;
+            let _delay = self.output.play(block, waited)?;
             #[cfg(test)]
             if let Some(log) = &self.log {
-                log.lock().unwrap().played(_delay, self.output.gaps());
+                log.lock()
+                    .unwrap()
+                    .played(waited, _delay, self.output.gaps());
             }
             if let Some(second) = &mut self.second
                 && !self.handover.is_broken()
