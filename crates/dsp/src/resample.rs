@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 /// Filter length in samples of the slower of the two rates.
 const TAPS_AT_LOWER_RATE: usize = 64;
 /// About 80 dB of stop-band rejection.
-const KAISER_BETA: f64 = 7.86;
+pub(crate) const KAISER_BETA: f64 = 7.86;
 const LANES: usize = 8;
 
 /// Changes the sample rate by a fixed ratio. A result is there as soon as the last sample it
@@ -94,7 +94,7 @@ fn gcd(a: usize, b: usize) -> usize {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let (a_lanes, a_rest) = a.as_chunks::<LANES>();
     let (b_lanes, b_rest) = b.as_chunks::<LANES>();
     let mut sums = [0.0; LANES];
@@ -124,7 +124,7 @@ fn low_pass(len: usize, cutoff: f64, gain: f64) -> Vec<f64> {
 }
 
 /// The modified Bessel function of the first kind and order zero, by its power series.
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let quarter_square = x * x / 4.0;
     let (mut term, mut sum, mut k) = (1.0, 1.0, 1.0);
     while term > sum * 1e-17 {
