@@ -37,6 +37,8 @@ const FADE_FRAMES: usize = 512;
 const SILENT_AFTER_MS: u64 = 100;
 const NEVER: u64 = u64::MAX;
 const SAVE_AFTER: Duration = Duration::from_millis(1500);
+/// When it didn't work the first time.
+const SAVE_AGAIN_AFTER: Duration = Duration::from_secs(20);
 /// Plugins may ask for a restart after every start. Each one in vain doubles the wait.
 const RESTART_AFTER: Duration = Duration::from_millis(100);
 const MOST_DOUBLINGS: u32 = 8;
@@ -680,16 +682,17 @@ impl Slot {
             let fingerprint = fingerprint(&state);
             if loaded.saved != Some(fingerprint) {
                 let path = plugin_state_file(&self.wanted.id);
-                if loaded.has_unread_file {
+                if loaded.has_unread_file && path.exists() {
                     fs::copy(&path, path.with_extension("broken.state"))?;
-                    loaded.has_unread_file = false;
                 }
+                loaded.has_unread_file = false;
                 write_whole(&path, &state)?;
                 loaded.saved = Some(fingerprint);
             }
             Ok(())
         });
         if let Err(problem) = saved {
+            loaded.save_at = was_edited.then(|| Instant::now() + SAVE_AGAIN_AFTER);
             let name = &self.wanted.name;
             eprintln!("The settings of {name} couldn't be saved: {problem:#}");
         }
