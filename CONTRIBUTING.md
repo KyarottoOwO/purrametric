@@ -11,7 +11,7 @@ Bug reports help most when they say which device it is, and what Windows shows f
 | `apps/host` | a second program for plugins, the virtual microphone and changes that need an administrator |
 | `crates/apo` | the DLL that Windows' audio engine loads |
 | `crates/chain` | settings, presets, and the maths of filters |
-| `crates/dsp`, `crates/rnnoise` | equalizer and noise suppression |
+| `crates/dsp`, `crates/dpdfnet`, `crates/rnnoise` | equalizer and noise suppression |
 | `crates/link` | shared memory between the audio engine, the host and the window |
 | `crates/setup` | adds the DLL to Windows and to devices, and removes it again |
 | `crates/devices` | audio devices, recording and playing |

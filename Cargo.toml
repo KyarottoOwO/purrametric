@@ -12,6 +12,7 @@ repository = "https://github.com/TrippleAWap/purrametric"
 anyhow = "1"
 chain = { path = "crates/chain" }
 devices = { path = "crates/devices" }
+dpdfnet = { path = "crates/dpdfnet" }
 dsp = { path = "crates/dsp" }
 import = { path = "crates/import" }
 link = { path = "crates/link" }
@@ -108,6 +109,8 @@ opt-level = 1
 opt-level = 0
 
 # These have to keep up with the sound, even in a debug build.
+[profile.dev.package.dpdfnet]
+opt-level = 3
 [profile.dev.package.dsp]
 opt-level = 3
 [profile.dev.package.rnnoise]
