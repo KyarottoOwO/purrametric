@@ -3,20 +3,28 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chain::message::{Report, Request, Routing, read_line, write_line};
 use chain::{DeviceSettings, Flow};
 use futures::channel::mpsc::UnboundedSender;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use crate::app::AppEvent;
 use crate::job::Job;
 
 const MAX_CRASHES: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
+/// How long a host may take to save its plugins' settings. The next one for the same device waits a
+/// little longer than this for its turn.
+const TIME_TO_SAVE: Duration = Duration::from_secs(4);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,10 +48,24 @@ struct Host {
     routing: Option<Routing>,
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+impl Host {
+    /// Lets it save and end, and ends it if that takes too long.
+    fn stop(self) -> io::Result<JoinHandle<()>> {
+        let Host {
+            mut child,
+            requests,
+            ..
+        } = self;
+        drop(requests);
+        thread::Builder::new()
+            .name("host stopping".into())
+            .spawn(move || {
+                let process = HANDLE(child.as_raw_handle());
+                // SAFETY: `child` keeps the handle open.
+                unsafe { WaitForSingleObject(process, TIME_TO_SAVE.as_millis() as u32) };
+                let _ = child.kill();
+                let _ = child.wait();
+            })
     }
 }
 
@@ -51,6 +73,7 @@ pub struct Hosts {
     job: Job,
     events: UnboundedSender<AppEvent>,
     by_device: HashMap<String, Host>,
+    stopping: Vec<JoinHandle<()>>,
     crashes: HashMap<String, Vec<Instant>>,
     /// Devices whose host crashed too often, with what it ran then.
     given_up: HashMap<String, Request>,
@@ -65,6 +88,7 @@ impl Hosts {
             job: Job::new()?,
             events,
             by_device: HashMap::new(),
+            stopping: Vec::new(),
             crashes: HashMap::new(),
             given_up: HashMap::new(),
             monitored: None,
@@ -100,8 +124,29 @@ impl Hosts {
                 result = Err(error);
             }
         }
-        self.by_device.retain(|device, _| needed.contains(device));
-        result
+        let unneeded = self
+            .by_device
+            .extract_if(|device, _| !needed.contains(device));
+        let unneeded: Vec<Host> = unneeded.map(|(_, host)| host).collect();
+        result.and(self.stop(unneeded))
+    }
+
+    fn stop(&mut self, hosts: Vec<Host>) -> io::Result<()> {
+        self.stopping.retain(|thread| !thread.is_finished());
+        for host in hosts {
+            self.stopping.push(host.stop()?);
+        }
+        Ok(())
+    }
+
+    /// Stops all hosts and waits until they have saved. For the end of the app, which takes
+    /// whatever still runs with it.
+    pub fn stop_all(&mut self) {
+        let hosts = self.by_device.drain().map(|(_, host)| host).collect();
+        let _ = self.stop(hosts);
+        for thread in self.stopping.drain(..) {
+            let _ = thread.join();
+        }
     }
 
     fn wanted(&self, device: &str, settings: &DeviceSettings) -> Option<Request> {
@@ -131,7 +176,8 @@ impl Hosts {
                 host.running = request;
                 return Ok(());
             }
-            self.by_device.remove(device);
+            let broken = self.by_device.remove(device);
+            self.stop(broken.into_iter().collect())?;
         }
         let host = self.start(device, request)?;
         self.by_device.insert(device.to_owned(), host);
@@ -153,7 +199,7 @@ impl Hosts {
         let reports = child.stdout.take().expect("stdout was asked for");
         write_line(&mut requests, &request)?;
         let (events, device) = (self.events.clone(), device.to_owned());
-        std::thread::Builder::new()
+        thread::Builder::new()
             .name("host reports".into())
             .spawn(move || {
                 let mut reports = BufReader::new(reports);
@@ -182,6 +228,11 @@ impl Hosts {
 
     pub fn send(&mut self, device: &str, request: &Request) {
         if let Some(host) = self.by_device.get_mut(device) {
+            if matches!(request, Request::OpenEditor { .. }) {
+                // Windows only lets the program in front hand that place on.
+                // SAFETY: takes a process id by value.
+                let _ = unsafe { AllowSetForegroundWindow(host.child.id()) };
+            }
             let _ = write_line(&mut host.requests, request);
             let _ = host.requests.flush();
         }

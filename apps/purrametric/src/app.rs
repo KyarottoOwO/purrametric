@@ -149,7 +149,10 @@ impl Desk {
                 });
             }
         }
-        self.studio.update(cx, |studio, _| studio.save_now());
+        self.studio.update(cx, |studio, _| {
+            studio.save_now();
+            studio.hosts.stop_all();
+        });
     }
 
     async fn handle(&mut self, event: AppEvent, cx: &mut AsyncApp) -> Result<()> {
