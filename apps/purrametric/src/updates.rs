@@ -130,13 +130,16 @@ impl Updates {
         }
     }
 
+    fn is_updating(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::Downloading(_) | UpdateState::Ready(_)
+        )
+    }
+
     /// `is_asked` tells whether somebody waits for the answer, so failing matters.
     pub fn check(&mut self, is_asked: bool, cx: &mut Context<Self>) {
-        let is_busy = matches!(
-            self.state,
-            UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::Ready(_)
-        );
-        if is_busy {
+        if self.is_updating() || self.state == UpdateState::Checking {
             return;
         }
         if is_asked {
@@ -151,6 +154,10 @@ impl Updates {
                 if was_answered {
                     this.history.has_checked();
                     this.remember();
+                }
+                // Somebody may have started an update they knew of already.
+                if this.is_updating() {
+                    return;
                 }
                 match result {
                     Ok(Some(release)) => this.state = UpdateState::Available(release),
@@ -260,11 +267,7 @@ impl Updates {
             _ if self.news.is_some() => button("update", Look::Raised, cx).child("What's new"),
             _ => return None,
         };
-        let opens_panel = !matches!(
-            self.state,
-            UpdateState::Downloading(_) | UpdateState::Ready(_)
-        );
-        Some(shown.h(px(26.0)).when(opens_panel, |button| {
+        Some(shown.h(px(26.0)).when(!self.is_updating(), |button| {
             button.on_click(cx.listener(|this, _, _, cx| {
                 this.is_open = true;
                 cx.notify();
