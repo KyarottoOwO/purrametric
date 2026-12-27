@@ -1,0 +1,11 @@
+[package]
+name = "plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chain.workspace = true
+windows.workspace = true
+windows-core.workspace = true
