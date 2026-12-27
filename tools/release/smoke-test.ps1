@@ -46,7 +46,7 @@ function Invoke-Setup([string]$Program, [string[]]$More = @(), [int]$Expected = 
     $hasEnded = $process.WaitForExit([int]$longestStep.TotalMilliseconds)
     if (-not $hasEnded -or $process.ExitCode -ne $Expected) {
         Get-Content $log -Tail 80 -ErrorAction SilentlyContinue | Out-Host
-        Get-Content "$shared\setup.log" -Tail 40 -ErrorAction SilentlyContinue | Out-Host
+        Get-Content "$app\setup.log" -Tail 40 -ErrorAction SilentlyContinue | Out-Host
         throw "$Program ended with code $($process.ExitCode), not $Expected"
     }
 }

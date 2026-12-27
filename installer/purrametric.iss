@@ -133,6 +133,7 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#App}}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
+Type: files; Name: "{app}\setup.log"
 ; The audio part made these folders before Setup did, so Setup doesn't count them as its own.
 Type: dirifempty; Name: "{app}\apo"
 Type: dirifempty; Name: "{app}"
@@ -202,18 +203,19 @@ end;
 
 // The audio part
 
-function LogFile: String;
+// The host writes its log next to itself, in lines like "2026-12-31 23:59:59 failed: reason".
+function LogOf(const Host: String): String;
 begin
-  Result := ExpandConstant('{commonappdata}\{#App}\setup.log');
+  Result := ExtractFilePath(Host) + 'setup.log';
 end;
 
-function LogLength: Int64;
+function LogLength(const LogFile: String): Int64;
 begin
   if not FileSize64(LogFile, Result) then
     Result := 0;
 end;
 
-function LastLineOfLog(OldLength: Int64): String;
+function LastLineOfLog(const LogFile: String; OldLength: Int64): String;
 var
   Text: AnsiString;
   Lines: TArrayOfString;
@@ -227,7 +229,8 @@ begin
   Lines := StringSplit(Utf8Decode(Text), [#13#10, #10], stExcludeEmpty);
   I := GetArrayLength(Lines);
   if I > 0 then
-    Result := Trim(Lines[I - 1]);
+    Result := Trim(Copy(Lines[I - 1], Length('2026-12-31 23:59:59 ') + 1, MaxInt));
+  StringChangeEx(Result, 'failed: ', '', True);
 end;
 
 function RunHost(const Host, Arguments: String; var Reason: String): Boolean;
@@ -235,12 +238,12 @@ var
   Code: Integer;
   OldLength: Int64;
 begin
-  OldLength := LogLength;
+  OldLength := LogLength(LogOf(Host));
   Reason := '';
   if not Exec(Host, 'admin ' + Arguments, '', SW_HIDE, ewWaitUntilTerminated, Code) then
     Reason := SysErrorMessage(Code)
   else if Code <> 0 then begin
-    Reason := LastLineOfLog(OldLength);
+    Reason := LastLineOfLog(LogOf(Host), OldLength);
     if Reason = '' then
       Reason := Format('(%d)', [Code]);
   end;
