@@ -1,0 +1,16 @@
+//! The PC's audio devices: which there are, when that changes, and sound from and to them.
+
+mod cables;
+mod com;
+mod list;
+mod listen;
+mod sessions;
+pub mod stream;
+mod watch;
+
+pub use cables::{Cable, cables};
+pub use com::Com;
+pub use list::{Device, Kind, default_device, flow_of, list};
+pub use listen::Listen;
+pub use sessions::is_used_by_others;
+pub use watch::Watch;
