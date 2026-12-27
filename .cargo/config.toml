@@ -1,7 +1,3 @@
-# Leaves half of a typical desktop's threads free while building.
-[build]
-jobs = 4
-
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
 rustflags = ["-C", "target-feature=+crt-static"]
