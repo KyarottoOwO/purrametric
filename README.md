@@ -1,0 +1,90 @@
+# Purrametric
+
+Noise suppression, an equalizer and VST plugins for any microphone, speaker or headphones on
+Windows, for all your programs at once. Free and open source, written in Rust.
+
+**[Download the newest release](https://github.com/TrippleAWap/purrametric/releases/latest)**
+
+![The main window: noise suppression, equalizer, plugins and output, one below the other](docs/media/rack.png)
+
+## What it does
+
+- **Removes noise first**, then runs the equalizer and your plugins, so neither of them makes the
+  noise louder.
+- **Works everywhere.** Your programs keep using the same microphone and speakers. There is nothing
+  to choose in Discord, games or your browser.
+- **Equalizer** with a curve you drag, or plain sliders if you prefer those. Up to 64 bands, and you
+  see the sound before and after while you change it.
+- **VST3 and VST2 plugins** run in a program of their own. If one crashes, your sound goes on without
+  it, and Windows' audio isn't affected.
+- **Imports your presets** from Equalizer APO, Peace, AutoEq and REW.
+- **Virtual microphone**, if you want one: the finished sound can go into a virtual cable such as
+  [VB-CABLE](https://vb-audio.com/Cable/) instead.
+- **Updates when you say so.** It asks GitHub for a newer version twice a day (you can turn that off)
+  and shows what changed before it installs anything.
+
+A click on the icon next to the clock opens a small window with your devices and presets:
+
+![The small window next to the clock](docs/media/popup.png)
+
+## What to know first
+
+- **It is new.** It has been tried on few PCs so far. If a device doesn't work, please
+  [open an issue](https://github.com/TrippleAWap/purrametric/issues).
+- **Windows warns about the installer**, because it isn't signed yet. See
+  [below](#if-windows-blocks-it).
+- **Some sound can't be changed.** Programs that talk to the device directly (ASIO, or WASAPI in
+  exclusive mode) go past every equalizer of this kind.
+- **Plugins and the virtual microphone need Purrametric running.** Noise suppression and the
+  equalizer work without it.
+- **Plugins add a small delay**, about one block of sound (usually 10 ms) plus their own.
+- **Coming from Equalizer APO?** Purrametric takes its place on the devices you turn on, so the sound
+  isn't changed twice, and puts it back when you remove a device in the settings.
+- Windows 10 version 2004 or newer, on x64 or Arm. Most plugins only exist for x64.
+
+## Install it
+
+Get the installer from the [releases page](https://github.com/TrippleAWap/purrametric/releases/latest):
+`x64` for almost every PC, `arm64` for those with an Arm processor. Then open Purrametric, choose a
+device and turn it on. Windows asks for permission the first time, and the device's sound stops for a
+moment.
+
+To remove it, use Windows' settings under Apps. Your devices are put back as they were.
+
+### If Windows blocks it
+
+A certificate costs money, so Windows doesn't know who made this.
+
+**"Windows protected your PC"** is SmartScreen. Press **More info**, then **Run anyway**.
+
+**"Smart App Control blocked an app that may be unsafe"** has no such button, and Windows can't make
+an exception for one app. It would also block the part that works inside Windows' audio. You can turn
+Smart App Control off in **Windows Security** under **App & browser control**, but then it is off for
+every program. If you'd rather keep it on, don't use Purrametric for now.
+
+## How it works
+
+Windows lets each audio device have effects, which its audio engine runs itself. Purrametric adds one
+(an *audio processing object*), and it contains the noise suppression and the equalizer. Plugins
+never run in there: a bug in one could silence the whole PC. The effect hands blocks of sound to a
+separate program through shared memory instead, and goes on without it when an answer comes late.
+
+The noise suppression is [RNNoise](https://jmvalin.ca/demo/rnnoise/).
+
+## Privacy
+
+Sound never leaves your PC. The only thing Purrametric connects to is GitHub, to look for updates.
+
+## Build it
+
+```powershell
+cargo run -p purrametric --features demo   # the window alone, with made-up devices
+cargo build --release
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
+
+## License
+
+MIT or Apache 2.0, whichever you prefer. VST is a trademark of Steinberg Media Technologies GmbH.
+Equalizer APO, Peace and VB-CABLE belong to their makers, who have nothing to do with this project.
