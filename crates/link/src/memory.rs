@@ -105,9 +105,13 @@ impl<T: Shared> Mapping<T> {
                 (size >> 32) as u32,
                 size as u32,
                 &HSTRING::from(name),
-            )?
+            )
         };
-        Mapping::map(Handle(section), FILE_MAP_READ | FILE_MAP_WRITE)
+        match section {
+            Ok(section) => Mapping::map(Handle(section), FILE_MAP_READ | FILE_MAP_WRITE),
+            // One that exists is opened with full rights here, which ordinary processes lack.
+            Err(error) => Mapping::open(name).map_err(|_| error.into()),
+        }
     }
 
     pub fn open(name: &str) -> io::Result<Mapping<T>> {
