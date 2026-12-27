@@ -1,6 +1,6 @@
 ; Makes the installer. tools/release/package.ps1 fills in the values:
 ;
-;   ISCC.exe /DAppVersion=0.1.0 /DArch=x64 /DPrograms=<folder> /DLicences=<folder> purrametric.iss
+;   ISCC.exe /DAppVersion=0.1.0 /DArch=x64 /DPrograms=<folder> /DThirdParty=<file> purrametric.iss
 ;
 ; The audio part goes first, while the old version is still complete. If Windows doesn't take it,
 ; or if copying fails later, the old one is put back.
@@ -121,7 +121,9 @@ Name: "{commonappdata}\{#App}\devices"; Permissions: users-modify
 Source: "{#Programs}\{#ApoDll}"; Flags: dontcopy
 Source: "{#Programs}\{#HostExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Licences}\*"; DestDir: "{app}\licences"; Flags: ignoreversion
+Source: "..\LICENSE-MIT"; DestDir: "{app}\licences"; DestName: "LICENSE-MIT.txt"; Flags: ignoreversion
+Source: "..\LICENSE-APACHE"; DestDir: "{app}\licences"; DestName: "LICENSE-APACHE.txt"; Flags: ignoreversion
+Source: "{#ThirdParty}"; DestDir: "{app}\licences"; DestName: "THIRD-PARTY.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#App}"; Filename: "{app}\{#AppExe}"
