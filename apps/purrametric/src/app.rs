@@ -1,0 +1,349 @@
+//! Opens and closes the windows, and hands out what happens outside of them.
+
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use chain::message::Report;
+use chain::{Flow, Settings};
+use devices::{Com, Device, Watch};
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use gpui::{prelude::*, *};
+use link::Scope;
+use tray_icon::TrayIcon;
+
+use crate::hosts::Hosts;
+use crate::library::Library;
+use crate::monitor::{Monitor, Source};
+use crate::studio::Studio;
+use crate::ui::popup::{self, Popup};
+use crate::ui::rack::{self, Rack};
+use crate::ui::settings::SettingsPage;
+use crate::ui::text_input;
+use crate::updates::Updates;
+use crate::win::{OnlyInstance, bring_to_front};
+use crate::{tray, win};
+
+/// A click on the tray icon first takes the focus from the popup, which closes it. Without this
+/// the same click would open it again.
+const SAME_CLICK: Duration = Duration::from_millis(250);
+
+/// Everything that can happen outside of a window.
+#[derive(Debug)]
+pub enum AppEvent {
+    ShowWindow,
+    CloseWindow,
+    /// `x` is the middle of the tray icon, in pixels of the screen.
+    TogglePopup {
+        x: f64,
+    },
+    ClosePopup,
+    DevicesChanged,
+    HostReport {
+        device: String,
+        generation: u64,
+        report: Report,
+    },
+    HostEnded {
+        device: String,
+        generation: u64,
+    },
+    Quit,
+}
+
+/// What lives as long as the app.
+struct Kept {
+    _instance: OnlyInstance,
+    _tray: TrayIcon,
+    _watch: Option<Watch>,
+    _com: Com,
+}
+
+impl Global for Kept {}
+
+pub struct Start {
+    /// Only shows the tray icon, as when starting with Windows.
+    pub in_tray: bool,
+}
+
+struct Desk {
+    studio: Entity<Studio>,
+    library: Entity<Library>,
+    monitor: Entity<Monitor>,
+    settings: Entity<SettingsPage>,
+    events: UnboundedSender<AppEvent>,
+    window: Option<WindowHandle<Rack>>,
+    popup: Option<WindowHandle<Popup>>,
+    popup_closed_at: Option<Instant>,
+}
+
+pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<()> {
+    text_input::bind_keys(cx);
+    let (events, inbox) = unbounded();
+    instance.watch(events.clone())?;
+    let com = Com::start();
+    let watch = Watch::start({
+        let events = events.clone();
+        move || {
+            let _ = events.unbounded_send(AppEvent::DevicesChanged);
+        }
+    });
+    let tray = tray::create(events.clone())?;
+    cx.set_global(Kept {
+        _instance: instance,
+        _tray: tray,
+        _watch: watch.ok(),
+        _com: com,
+    });
+
+    let hosts = Hosts::new(events.clone())?;
+    let studio = cx.new(|cx| Studio::new(hosts, cx));
+    let library = cx.new(|_| Library::new(studio.clone()));
+    let updates = Updates::start(studio.clone(), events.clone(), cx);
+    let settings =
+        cx.new(|cx| SettingsPage::new(studio.clone(), library.clone(), updates.clone(), cx));
+    let monitor = cx.new(|_| Monitor::new());
+    cx.observe(&studio, {
+        let monitor = monitor.clone();
+        move |studio, cx| {
+            let source = source_of(studio.read(cx));
+            monitor.update(cx, |monitor, _| monitor.watch(source));
+        }
+    })
+    .detach();
+    #[cfg(feature = "demo")]
+    crate::demo::speak();
+    let _ = events.unbounded_send(AppEvent::DevicesChanged);
+    if !start.in_tray {
+        let _ = events.unbounded_send(AppEvent::ShowWindow);
+    }
+    let app = Desk {
+        studio,
+        library,
+        monitor,
+        settings,
+        events,
+        window: None,
+        popup: None,
+        popup_closed_at: None,
+    };
+    cx.spawn(async move |cx| {
+        app.run(inbox, cx).await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+    Ok(())
+}
+
+impl Desk {
+    async fn run(mut self, mut inbox: UnboundedReceiver<AppEvent>, cx: &mut AsyncApp) {
+        while let Some(event) = inbox.next().await {
+            if matches!(event, AppEvent::Quit) {
+                break;
+            }
+            if let Err(problem) = self.handle(event, cx).await {
+                eprintln!("Something went wrong: {problem:#}");
+                self.studio.update(cx, |studio, cx| {
+                    studio.warn(format!("Something went wrong: {problem}"));
+                    cx.notify();
+                });
+            }
+        }
+        self.studio.update(cx, |studio, _| studio.save_now());
+    }
+
+    async fn handle(&mut self, event: AppEvent, cx: &mut AsyncApp) -> Result<()> {
+        match event {
+            AppEvent::ShowWindow => {
+                self.close_popup(cx);
+                match self.window {
+                    Some(window) => window.update(cx, |_, window, _| bring_to_front(window))?,
+                    None => self.window = Some(self.open_window(cx).await?),
+                }
+            }
+            AppEvent::CloseWindow => {
+                if let Some(window) = self.window.take() {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+                self.rest(cx).await?;
+            }
+            AppEvent::TogglePopup { x } => {
+                let is_same_click =
+                    (self.popup_closed_at).is_some_and(|at| at.elapsed() < SAME_CLICK);
+                if self.popup.is_some() {
+                    self.close_popup(cx);
+                    self.rest(cx).await?;
+                } else if !is_same_click {
+                    self.popup = Some(self.open_popup(x, cx).await?);
+                }
+            }
+            AppEvent::ClosePopup => {
+                self.close_popup(cx);
+                self.rest(cx).await?;
+            }
+            AppEvent::DevicesChanged => {
+                let devices = cx.background_executor().spawn(async { list_devices() });
+                let devices = devices.await?;
+                (self.studio).update(cx, |studio, cx| studio.set_devices(devices, cx));
+            }
+            AppEvent::HostReport {
+                device,
+                generation,
+                report,
+            } => self.studio.update(cx, |studio, cx| {
+                studio.host_reported(&device, generation, report, cx);
+            }),
+            AppEvent::HostEnded { device, generation } => {
+                self.studio.update(cx, |studio, cx| {
+                    studio.host_ended(&device, generation, cx);
+                });
+            }
+            AppEvent::Quit => {}
+        }
+        Ok(())
+    }
+
+    fn close_popup(&mut self, cx: &mut AsyncApp) {
+        if let Some(popup) = self.popup.take() {
+            let _ = popup.update(cx, |_, window, _| window.remove_window());
+            self.popup_closed_at = Some(Instant::now());
+        }
+    }
+
+    /// Without a window there is no reason to hold on to the graphics card.
+    async fn rest(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        if self.window.is_some() || self.popup.is_some() {
+            return Ok(());
+        }
+        self.monitor.update(cx, |monitor, _| monitor.stop());
+        if cx.update(|cx| can_show_windows(cx)) {
+            cx.update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn wake(&self, cx: &mut AsyncApp) -> Result<()> {
+        if !cx.update(|cx| can_show_windows(cx)) {
+            let desktop = WindowingRequest::Windowed(GraphicalEnvironment::detect());
+            cx.update(|cx| cx.request_windowing(desktop)).await?;
+        }
+        Ok(())
+    }
+
+    async fn open_window(&self, cx: &mut AsyncApp) -> Result<WindowHandle<Rack>> {
+        self.wake(cx).await?;
+        let (studio, library) = (self.studio.clone(), self.library.clone());
+        let (monitor, settings) = (self.monitor.clone(), self.settings.clone());
+        let events = self.events.clone();
+        cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, rack::SIZE, cx)),
+                window_min_size: Some(rack::SMALLEST),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Purrametric".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            cx.open_window(options, move |window, cx| {
+                window.on_window_should_close(cx, move |_, _| {
+                    let _ = events.unbounded_send(AppEvent::CloseWindow);
+                    false
+                });
+                cx.new(|cx| Rack::new(studio, library, monitor, settings, window, cx))
+            })
+        })
+        .await
+    }
+
+    async fn open_popup(&self, x: f64, cx: &mut AsyncApp) -> Result<WindowHandle<Popup>> {
+        const MARGIN: f32 = 12.0;
+        self.wake(cx).await?;
+        let (studio, monitor) = (self.studio.clone(), self.monitor.clone());
+        let events = self.events.clone();
+        cx.update(|cx| {
+            let height = popup::height(studio.read(cx));
+            let screen = (cx.primary_display())
+                .map(|display| display.visible_bounds())
+                .unwrap_or_default();
+            let left = (px(x as f32) - px(popup::WIDTH / 2.0))
+                .min(screen.right() - px(popup::WIDTH + MARGIN))
+                .max(screen.left() + px(MARGIN));
+            let top = screen.bottom() - px(height + MARGIN);
+            let bounds = Bounds::new(point(left, top), size(px(popup::WIDTH), px(height)));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            };
+            cx.open_window(options, move |window, cx| {
+                window.activate_window();
+                cx.new(|cx| Popup::new(studio, monitor, events, window, cx))
+            })
+        })
+        .await
+    }
+}
+
+#[cfg(not(feature = "demo"))]
+fn list_devices() -> Result<Vec<Device>> {
+    let _com = Com::start();
+    Ok(devices::list()?)
+}
+
+#[cfg(feature = "demo")]
+fn list_devices() -> Result<Vec<Device>> {
+    Ok(crate::demo::devices())
+}
+
+fn can_show_windows(cx: &App) -> bool {
+    cx.graphical_environment().is_some()
+}
+
+/// Where the sound of the selected device can be looked at.
+pub fn source_of(studio: &Studio) -> Option<Source> {
+    let device = studio.selected()?;
+    let Settings { devices, .. } = &studio.settings;
+    let chain = &devices.get(&device.id)?.chain;
+    if !chain.enabled {
+        return None;
+    }
+    if cfg!(feature = "demo") {
+        return Some(Source {
+            scope: Scope::Session,
+            device: device.id.clone(),
+            listen_to: None,
+        });
+    }
+    if device.flow == Flow::Playback {
+        return Some(Source {
+            scope: Scope::System,
+            device: device.id.clone(),
+            listen_to: None,
+        });
+    }
+    if !chain.route.to_virtual_mic {
+        return Some(Source {
+            scope: Scope::System,
+            device: device.id.clone(),
+            listen_to: Some(device.id.clone()),
+        });
+    }
+    // The host only opens the real microphone while something records from the virtual one.
+    let cables = devices::cables(&studio.devices);
+    let wanted = chain.route.cable.as_ref();
+    let cable = (cables.iter())
+        .find(|cable| wanted.is_none_or(|id| *id == cable.playback))
+        .map(|cable| cable.recording.clone());
+    Some(Source {
+        scope: Scope::Session,
+        device: device.id.clone(),
+        listen_to: cable,
+    })
+}
