@@ -5,7 +5,7 @@ Windows, for all your programs at once. Free and open source, written in Rust.
 
 **[Download the newest release](https://github.com/TrippleAWap/purrametric/releases/latest)**
 
-![The main window: noise suppression, equalizer, plugins and output, one below the other](docs/media/rack.png)
+![The main window: noise suppression, equalizer, plugins and output, one below the other](docs/pictures/window.png)
 
 ## What it does
 
@@ -25,7 +25,7 @@ Windows, for all your programs at once. Free and open source, written in Rust.
 
 A click on the icon next to the clock opens a small window with your devices and presets:
 
-![The small window next to the clock](docs/media/popup.png)
+![The small window next to the clock](docs/pictures/popup.png)
 
 ## What to know first
 
@@ -37,7 +37,8 @@ A click on the icon next to the clock opens a small window with your devices and
   exclusive mode) go past every equalizer of this kind.
 - **Plugins and the virtual microphone need Purrametric running.** Noise suppression and the
   equalizer work without it.
-- **Plugins add a small delay**, about one block of sound (usually 10 ms) plus their own.
+- **Plugins add a small delay**, about one block of sound (usually 10 ms) plus their own. Some
+  virtual devices need a block or two more.
 - **Coming from Equalizer APO?** Purrametric takes its place on the devices you turn on, so the sound
   isn't changed twice, and puts it back when you remove a device in the settings.
 - Windows 10 version 2004 or newer, on x64 or Arm. Most plugins only exist for x64.

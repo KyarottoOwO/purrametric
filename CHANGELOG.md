@@ -28,6 +28,8 @@ headphones, for everything on your PC at once.
 - Purrametric looks for a newer version twice a day and shows an **Update** button with what changed.
   Nothing is installed until you press it, and you can turn the check off in the settings.
 - Uninstalling puts your devices back as they were, and asks whether to keep your presets.
+- **Equalizer APO** steps aside on the devices you turn on, so the sound isn't changed twice, and
+  comes back when you remove them.
 
 **Know first**
 - The installer isn't signed yet, so Windows warns about it. Smart App Control, which some
@@ -35,3 +37,4 @@ headphones, for everything on your PC at once.
 - Most plugins are made for x64 and don't load on PCs with an Arm processor.
 - Plugins and the virtual microphone need Purrametric running. The equalizer and the noise
   suppression work without it.
+- It is new and has been tried on few PCs. If a device doesn't work, please open an issue.
