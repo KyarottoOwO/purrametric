@@ -1,0 +1,188 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::filter::Band;
+
+/// Whether a device plays or records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flow {
+    Playback,
+    Recording,
+}
+
+/// Everything done to a device's sound, in this order: noise suppression, EQ, plugins, output.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chain {
+    pub enabled: bool,
+    pub noise: Noise,
+    pub eq: Eq,
+    pub plugins: Vec<Plugin>,
+    pub route: Route,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Noise {
+    pub enabled: bool,
+    /// 0 keeps the sound as it is, 1 removes as much noise as it can.
+    pub strength: f32,
+    /// Also mutes whatever is left while nobody speaks.
+    pub gate: bool,
+}
+
+impl Default for Noise {
+    fn default() -> Self {
+        Noise {
+            enabled: false,
+            strength: 0.8,
+            gate: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Eq {
+    pub enabled: bool,
+    /// dB, applied before the bands. Ignored while `auto_preamp` is on.
+    pub preamp: f32,
+    /// Turns the sound down by the curve's highest boost, so boosts can't clip.
+    pub auto_preamp: bool,
+    pub bands: Vec<Band>,
+}
+
+impl Default for Eq {
+    fn default() -> Self {
+        Eq {
+            enabled: true,
+            preamp: 0.0,
+            auto_preamp: true,
+            bands: Vec::new(),
+        }
+    }
+}
+
+impl Eq {
+    pub fn effective_preamp(&self, sample_rate: f64) -> f32 {
+        if self.auto_preamp {
+            -crate::filter::Response::new(&self.bands, sample_rate).peak_db() as f32
+        } else {
+            self.preamp
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFormat {
+    Vst3,
+    Vst2,
+}
+
+impl PluginFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            PluginFormat::Vst3 => "VST3",
+            PluginFormat::Vst2 => "VST2",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plugin {
+    /// Tells two copies of one plugin apart, and names the file its settings are kept in.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub vendor: String,
+    pub format: PluginFormat,
+    pub path: PathBuf,
+    /// Which plugin of the file it is, for VST3 files that hold several.
+    #[serde(default)]
+    pub class_id: String,
+    pub enabled: bool,
+}
+
+/// Where the processed sound goes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    /// Leaves the microphone as it is and sends the processed sound to a virtual one instead.
+    pub to_virtual_mic: bool,
+    /// The playback end of the virtual cable to send it to. The first one found when empty.
+    pub cable: Option<String>,
+}
+
+/// A saved sound that can be put on any device.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub eq: Eq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<Noise>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSettings {
+    pub name: String,
+    pub flow: Flow,
+    #[serde(default)]
+    pub chain: Chain,
+    /// The preset the chain was last set to.
+    #[serde(default)]
+    pub preset: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Charcoal,
+    Cream,
+    Plum,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Charcoal, Theme::Cream, Theme::Plum];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Charcoal => "Charcoal",
+            Theme::Cream => "Cream",
+            Theme::Plum => "Plum",
+        }
+    }
+}
+
+/// What the app remembers between runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    pub check_for_updates: bool,
+    pub start_with_windows: bool,
+    pub show_sliders: bool,
+    /// The id of the device the window last showed.
+    pub selected: Option<String>,
+    pub plugin_folders: Vec<PathBuf>,
+    /// By device id.
+    pub devices: BTreeMap<String, DeviceSettings>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: Theme::default(),
+            check_for_updates: true,
+            start_with_windows: true,
+            show_sliders: false,
+            selected: None,
+            plugin_folders: Vec::new(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
