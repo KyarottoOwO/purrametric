@@ -208,12 +208,6 @@ unsafe fn number(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {
     u32::try_from(&value).ok()
 }
 
-/// Whether a device is plugged in and turned on.
-pub fn is_active(id: &str) -> bool {
-    // SAFETY: a COM call on an interface that lives through it.
-    find(id).and_then(|device| unsafe { device.GetState() }) == Ok(DEVICE_STATE_ACTIVE)
-}
-
 /// Whether a device plays or records.
 pub fn flow_of(id: &str) -> Result<Flow> {
     use windows::core::Interface;

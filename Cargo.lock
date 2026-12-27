@@ -3639,7 +3639,6 @@ name = "purrametric-apo"
 version = "0.1.0"
 dependencies = [
  "dsp",
- "embed-resource",
  "link",
  "program-info",
  "windows 0.62.2",

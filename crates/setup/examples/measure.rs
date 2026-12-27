@@ -83,6 +83,8 @@ fn state(device: &str) {
     }
 }
 
+const QUEUED_FRAMES: u32 = SAMPLE_RATE / 40;
+
 /// Prints how loud the tone is every half second, in dB below full scale.
 fn tone(
     playback: &str,
@@ -97,19 +99,21 @@ fn tone(
     let step = hertz / SAMPLE_RATE as f32;
     let mut phase = 0.0f32;
     let mut part = Vec::new();
+    let mut block = Vec::new();
     capture.start()?;
     playback.start()?;
     let end = Instant::now() + duration;
     let mut live = None;
     while Instant::now() < end {
-        Event::wait_any(&[playback.ready(), capture.ready()], Some(100))?;
-        playback.write(|sound| {
-            for frame in sound.as_chunks_mut::<CHANNELS>().0 {
-                frame.fill(level * (phase * TAU).sin());
-                phase = (phase + step).fract();
-            }
-        })?;
-        capture.read(|sound, _| part.extend(sound.iter().step_by(CHANNELS)))?;
+        let waiting = playback.queued()?.in_buffer;
+        block.clear();
+        for _ in waiting..QUEUED_FRAMES {
+            block.extend([level * (phase * TAU).sin(); CHANNELS]);
+            phase = (phase + step).fract();
+        }
+        playback.write(&block)?;
+        Event::wait_any(&[playback.fetched(), capture.ready()], Some(100))?;
+        capture.read(|packet| part.extend(packet.sound.iter().step_by(CHANNELS)))?;
         if part.len() >= SAMPLE_RATE as usize / 2 {
             println!(
                 "{:7.2} dB at {hertz} Hz, {:7.2} dB in all",
@@ -138,7 +142,7 @@ fn record(device: &str, seconds: f32) -> Result<(), Box<dyn Error>> {
     let mut frames = 0;
     while Instant::now() < end {
         capture.ready().wait(100);
-        capture.read(|sound, _| frames += sound.len() / CHANNELS)?;
+        capture.read(|packet| frames += packet.sound.len() / CHANNELS)?;
     }
     println!("{frames} frames");
     Ok(())

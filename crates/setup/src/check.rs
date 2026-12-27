@@ -3,7 +3,7 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use devices::stream::{Capture, Playback};
+use devices::stream::{CHANNELS, Capture, Playback};
 use link::{Live, Scope, device_key};
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_IN_USE;
@@ -73,6 +73,9 @@ fn is_out_of_reach(code: windows::core::HRESULT) -> bool {
     [AUDCLNT_E_DEVICE_IN_USE, E_ACCESSDENIED].contains(&code)
 }
 
+/// Enough to fill several of the engine's periods.
+const BEGINNING_FRAMES: usize = 1440;
+
 /// Only has to exist.
 #[expect(dead_code, reason = "the streams end when they are dropped")]
 enum Stream {
@@ -85,7 +88,7 @@ impl Stream {
         Ok(match id.flow {
             Flow::Playback => {
                 let mut playback = Playback::open(&id.full())?;
-                playback.write(|_| {})?;
+                playback.write(&[0.0; BEGINNING_FRAMES * CHANNELS])?;
                 playback.start()?;
                 Stream::Playback(playback)
             }
