@@ -126,13 +126,14 @@ pub fn candidates(device: &Found) -> Vec<Position> {
         Flow::Playback if is_merged => &[Position::Mode, Position::Endpoint],
         Flow::Playback => &[Position::Endpoint, Position::Mode],
     };
-    // Windows ignores the old places as soon as one of the new ones is used.
+    // Windows ignores the old place when one of the new ones is used, unless the driver can't tell
+    // kinds of streams apart. Then it ignores the new ones, and only trying it out shows that.
     let is_old = has(&[1, 2]) && !has(&NEW_PLACES);
-    let old_one = is_old.then_some(Position::Old);
-    old_one
-        .into_iter()
-        .chain(new_ones.iter().copied())
-        .collect()
+    if is_old {
+        [&[Position::Old], new_ones].concat()
+    } else {
+        [new_ones, &[Position::Old]].concat()
+    }
 }
 
 /// What to write to have the sound pass through us, behind any effects of the device's maker.
@@ -235,12 +236,9 @@ pub fn is_in_place(device: &Found) -> bool {
         };
         is_there && (list.is_none() || includes(effects.get(&modes(single)), &default_mode))
     };
-    let has_new = NEW_PLACES.iter().any(|n| effects.get(&place(*n)).is_some());
-    let is_there = match (has_new, device.flow) {
-        (false, _) => is_at(Position::Old),
-        (true, Flow::Playback) => is_at(Position::Endpoint) || is_at(Position::Mode),
-        (true, Flow::Recording) => is_at(Position::Mode),
-    };
+    let is_there = is_at(Position::Mode)
+        || is_at(Position::Old)
+        || (device.flow == Flow::Playback && is_at(Position::Endpoint));
     is_there && !is_on(effects.get(ARE_EFFECTS_OFF)) && !is_other_pack_chosen(&device.properties)
 }
 
@@ -471,7 +469,7 @@ mod tests {
         assert_eq!(old.effects.get(&place(1)), Some(&Value::text(MAKER)));
 
         let mixes_itself = device(Flow::Playback, [(place(7), Value::text(MAKER))]);
-        assert_eq!(candidates(&mixes_itself), [Position::Mode]);
+        assert_eq!(candidates(&mixes_itself), [Position::Mode, Position::Old]);
         attach(&mixes_itself);
 
         let mut headset = device(Flow::Playback, []);

@@ -12,8 +12,10 @@ use windows::core::Result;
 use crate::endpoint::DeviceId;
 use crate::slots::Flow;
 
-/// Starting the audio engine takes a second when nothing has played for a while.
+/// How long a device may take to be ready for a stream.
 const PATIENCE: Duration = Duration::from_secs(6);
+/// Windows starts the effects together with the stream, so they are there soon or never.
+const PATIENCE_WITH_STREAM: Duration = Duration::from_millis(1500);
 
 /// Counts how often the audio part was started for a device.
 pub struct Watch {
@@ -41,12 +43,15 @@ impl Watch {
     /// tell then.
     pub fn has_started(mut self) -> bool {
         let _com = devices::Com::start();
-        let deadline = Instant::now() + PATIENCE;
+        let mut deadline = Instant::now() + PATIENCE;
         let mut stream = None;
         while Instant::now() < deadline {
             if stream.is_none() {
                 stream = match Stream::start(&self.id) {
-                    Ok(stream) => Some(stream),
+                    Ok(stream) => {
+                        deadline = Instant::now() + PATIENCE_WITH_STREAM;
+                        Some(stream)
+                    }
                     Err(problem) if is_out_of_reach(problem.code()) => return true,
                     // Right after a restart the device may not be ready yet.
                     Err(_) => None,

@@ -3,84 +3,56 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DI_NEEDREBOOT, DI_NEEDRESTART, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE, HDEVINFO,
-    SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_PROPCHANGE_PARAMS,
-    SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiDestroyDeviceInfoList,
-    SetupDiGetDeviceInstallParamsW, SetupDiOpenDeviceInfoW, SetupDiSetClassInstallParamsW,
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::core::{
+    BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR, Result, interface,
 };
-use windows::core::{HSTRING, Result};
 
 use crate::endpoint::{DeviceId, active_since};
 
-const PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Restarted {
-    Yes,
-    /// Windows can only do it together with the whole PC.
-    WithThePc,
-}
-
-/// Interrupts everything that plays to or records from the device for a moment.
-pub fn restart(id: &DeviceId) -> Result<Restarted> {
+/// Turns the device off and on again, like the sound control panel can. That interrupts whatever
+/// plays to or records from it for a moment. False when it didn't help, and only a restart of the
+/// PC will.
+pub fn restart(id: &DeviceId) -> Result<bool> {
     let before = active_since(id);
-    if change_properties(&format!(r"SWD\MMDEVAPI\{}", id.full()))? == Restarted::WithThePc {
-        return Ok(Restarted::WithThePc);
-    }
+    // SAFETY: a COM call; the caller keeps COM running on this thread.
+    let policy: IPolicyConfig = unsafe { CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)? };
+    let name = HSTRING::from(id.full());
+    let turn = |is_on: bool| {
+        // SAFETY: the name is valid for the call.
+        unsafe { policy.set_endpoint_visibility(PCWSTR(name.as_ptr()), is_on.into()) }.ok()
+    };
+    turn(false)?;
+    turn(true).or_else(|_| turn(true))?;
+
     let deadline = Instant::now() + PATIENCE;
-    while active_since(id) == before && Instant::now() < deadline {
-        sleep(Duration::from_millis(50));
+    while Instant::now() < deadline {
+        if active_since(id) != before {
+            return Ok(true);
+        }
+        sleep(Duration::from_millis(20));
     }
-    Ok(Restarted::Yes)
+    Ok(false)
 }
 
-struct DeviceSet(HDEVINFO);
+const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
-impl Drop for DeviceSet {
-    fn drop(&mut self) {
-        // SAFETY: the set is valid and destroyed once.
-        let _ = unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-    }
-}
-
-/// What the device manager does after a driver's settings were changed: stop and start.
-fn change_properties(instance: &str) -> Result<Restarted> {
-    let header = SP_CLASSINSTALL_HEADER {
-        cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
-        InstallFunction: DIF_PROPERTYCHANGE,
-    };
-    let change = SP_PROPCHANGE_PARAMS {
-        ClassInstallHeader: header,
-        StateChange: DICS_PROPCHANGE,
-        Scope: DICS_FLAG_GLOBAL,
-        HwProfile: 0,
-    };
-    let mut device = SP_DEVINFO_DATA {
-        cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-        ..Default::default()
-    };
-    let mut result = SP_DEVINSTALL_PARAMS_W {
-        cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: all structures say their size and live through the calls. The parameters start with
-    // their header, as `DIF_PROPERTYCHANGE` expects.
-    unsafe {
-        let set = DeviceSet(SetupDiCreateDeviceInfoList(None, None)?);
-        SetupDiOpenDeviceInfoW(set.0, &HSTRING::from(instance), None, 0, Some(&mut device))?;
-        SetupDiSetClassInstallParamsW(
-            set.0,
-            Some(&device),
-            Some((&raw const change).cast()),
-            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
-        )?;
-        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(&device))?;
-        SetupDiGetDeviceInstallParamsW(set.0, Some(&device), &mut result)?;
-    }
-    Ok(if result.Flags.contains(DI_NEEDREBOOT | DI_NEEDRESTART) {
-        Restarted::WithThePc
-    } else {
-        Restarted::Yes
-    })
+/// What the sound control panel uses. Microsoft doesn't document it, but it is the same in every
+/// Windows since 7. Only the last method is called, so the others just hold their places.
+#[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: IUnknown {
+    fn get_mix_format(&self) -> HRESULT;
+    fn get_device_format(&self) -> HRESULT;
+    fn reset_device_format(&self) -> HRESULT;
+    fn set_device_format(&self) -> HRESULT;
+    fn get_processing_period(&self) -> HRESULT;
+    fn set_processing_period(&self) -> HRESULT;
+    fn get_share_mode(&self) -> HRESULT;
+    fn set_share_mode(&self) -> HRESULT;
+    fn get_property_value(&self) -> HRESULT;
+    fn set_property_value(&self) -> HRESULT;
+    fn set_default_endpoint(&self) -> HRESULT;
+    fn set_endpoint_visibility(&self, id: PCWSTR, is_visible: BOOL) -> HRESULT;
 }

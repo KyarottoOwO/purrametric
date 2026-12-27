@@ -17,7 +17,6 @@ use std::path::Path;
 use windows::core::{Error, HRESULT};
 
 use crate::endpoint::{DeviceId, Endpoint, OWN_KEY, Record};
-use crate::restart::Restarted;
 
 pub use crate::elevate::run_elevated;
 pub use crate::log::{log_to, note};
@@ -284,8 +283,9 @@ fn restart(id: &DeviceId) -> Result<bool, Failure> {
     }
     let restarted = restart::restart(id);
     note(&format!("restart {}: {restarted:?}", id.guid));
-    match restarted? {
-        Restarted::Yes => Ok(true),
-        Restarted::WithThePc => Err(Failure::NeedsRestart),
+    if restarted? {
+        Ok(true)
+    } else {
+        Err(Failure::NeedsRestart)
     }
 }

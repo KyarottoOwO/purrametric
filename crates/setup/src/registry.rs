@@ -1,6 +1,8 @@
 //! The part of the registry that is the same for all users, opened with no more rights than
 //! needed. Asking for more fails on the audio devices' keys, even for administrators.
 
+use std::fmt;
+
 use windows::Wdk::System::Registry::NtDeleteKey;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
@@ -25,10 +27,22 @@ const MAX_KEY_NAME: usize = 256;
 const MAX_VALUE_NAME: usize = 16_384;
 
 /// What a value holds, byte for byte.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Value {
     kind: REG_VALUE_TYPE,
     bytes: Vec<u8>,
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(text) = self.as_text() {
+            write!(f, "{text:?}")
+        } else if let Some(list) = self.as_list() {
+            write!(f, "{list:?}")
+        } else {
+            write!(f, "type {} {:?}", self.kind.0, self.bytes)
+        }
+    }
 }
 
 impl Value {

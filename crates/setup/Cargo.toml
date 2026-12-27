@@ -9,3 +9,8 @@ publish = false
 devices.workspace = true
 link.workspace = true
 windows.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+chain.workspace = true
+dsp.workspace = true
