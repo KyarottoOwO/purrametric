@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use update::{History, Installer, Release, RunningMarker, Version};
 use crate::app::AppEvent;
 use crate::studio::Studio;
 use crate::theme::palette;
+use crate::ui::keyboard::Walk;
 use crate::ui::notes::notes;
 use crate::ui::widgets::{Hang, Look, button, icon, popover, tip};
 
@@ -46,6 +48,8 @@ pub struct Updates {
     /// What changed with the last update, until the user has seen it.
     news: Option<String>,
     is_open: bool,
+    walk: Rc<Walk>,
+    focus_before: Option<FocusHandle>,
     history: History,
     studio: Entity<Studio>,
 }
@@ -82,6 +86,8 @@ impl Updates {
                 wanted: None,
                 news: None,
                 is_open: false,
+                walk: Rc::new(Walk::new(cx)),
+                focus_before: None,
                 history: History::load(&history_file()),
                 studio,
             };
@@ -174,8 +180,8 @@ impl Updates {
         .detach();
     }
 
-    fn download(&mut self, release: Release, cx: &mut Context<Self>) {
-        self.is_open = false;
+    fn download(&mut self, release: Release, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide(window, cx);
         self.wanted = Some(release.clone());
         self.state = UpdateState::Downloading(0.0);
         cx.notify();
@@ -235,10 +241,17 @@ impl Updates {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.is_open = false;
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide(window, cx);
         self.news = None;
         cx.notify();
+    }
+
+    fn hide(&mut self, window: &mut Window, cx: &mut App) {
+        self.is_open = false;
+        if let Some(focus) = self.focus_before.take() {
+            window.focus(&focus, cx);
+        }
     }
 
     fn title_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -268,8 +281,10 @@ impl Updates {
             _ => return None,
         };
         Some(shown.h(px(26.0)).when(!self.is_updating(), |button| {
-            button.on_click(cx.listener(|this, _, _, cx| {
+            button.on_click(cx.listener(|this, _, window, cx| {
                 this.is_open = true;
+                this.focus_before = window.focused(cx);
+                window.focus(&this.walk.panel, cx);
                 cx.notify();
             }))
         }))
@@ -325,7 +340,7 @@ impl Updates {
 
     fn close_button(&self, text: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         button("close", Look::Plain, cx)
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
             .child(text)
     }
 
@@ -336,7 +351,9 @@ impl Updates {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         button("download", Look::Accent, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.download(release.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.download(release.clone(), window, cx);
+            }))
             .child(text)
     }
 }
@@ -348,13 +365,13 @@ impl Render for Updates {
             self.news_were_shown();
         }
         let this = cx.weak_entity();
-        let close = move |_: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, Self::close);
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.close(window, cx));
         };
         div()
             .relative()
             .children(self.title_button(cx))
-            .children(panel.map(|panel| popover(Hang::Right, panel, window, cx, close)))
+            .children(panel.map(|panel| popover(Hang::Right, panel, &self.walk, window, cx, close)))
     }
 }
 
