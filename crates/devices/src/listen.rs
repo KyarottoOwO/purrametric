@@ -29,7 +29,7 @@ impl Listen {
                 }
                 loop {
                     match Event::wait_any(&[&stopped, capture.ready()], None) {
-                        Ok(Wait::Set(1)) if capture.read(|_, _| {}).is_ok() => {}
+                        Ok(Wait::Set(1)) if capture.read(|_| {}).is_ok() => {}
                         _ => return,
                     }
                 }

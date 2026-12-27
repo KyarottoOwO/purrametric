@@ -29,6 +29,19 @@ pub struct Cable {
     pub microphone_name: String,
 }
 
+impl Cable {
+    /// Everything that can be played to so that it comes out at the recording end.
+    pub fn playback_ends(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.playback)
+            .chain(&self.other_playback)
+            .map(String::as_str)
+    }
+
+    pub fn takes(&self, playback_id: &str) -> bool {
+        self.playback_ends().any(|id| id == playback_id)
+    }
+}
+
 /// The virtual cables on this PC, the most usable first. Takes a moment, so keep it off the
 /// window's thread.
 ///

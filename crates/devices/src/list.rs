@@ -79,6 +79,13 @@ pub fn list() -> Result<Vec<Device>> {
     Ok(devices)
 }
 
+/// Whether a device is plugged in and turned on.
+pub fn is_active(device_id: &str) -> bool {
+    // SAFETY: COM calls on an interface that lives through them.
+    let state = find(device_id).and_then(|device| unsafe { device.GetState() });
+    state.is_ok_and(|state| state == DEVICE_STATE_ACTIVE)
+}
+
 /// The device apps use unless told otherwise. For recording that is the one for calls, since
 /// that is what most apps that record take.
 pub fn default_device(flow: Flow) -> Option<String> {

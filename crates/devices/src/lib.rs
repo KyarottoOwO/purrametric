@@ -13,5 +13,5 @@ pub use cables::{Cable, cables};
 pub use com::Com;
 pub use list::{Device, Kind, default_device, flow_of, is_active, is_default_output, list};
 pub use listen::Listen;
-pub use sessions::is_used_by_others;
+pub use sessions::{Users, is_used_by_others};
 pub use watch::Watch;
