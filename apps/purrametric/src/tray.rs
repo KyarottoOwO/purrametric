@@ -6,6 +6,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::app::AppEvent;
+use crate::screen::Area;
 
 /// The id of the icon in app.rc.
 const APP_ICON: u16 = 1;
@@ -13,14 +14,16 @@ const APP_ICON: u16 = 1;
 /// Has to be made on the thread that runs the windows.
 pub fn create(events: UnboundedSender<AppEvent>) -> Result<TrayIcon> {
     let open = MenuItem::with_id("open", "Open Purrametric", true, None);
+    let settings = MenuItem::with_id("settings", "Settings", true, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit])?;
+    menu.append_items(&[&open, &settings, &PredefinedMenuItem::separator(), &quit])?;
 
     let from_menu = events.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let event = match event.id().0.as_str() {
             "open" => AppEvent::ShowWindow,
+            "settings" => AppEvent::ShowSettings,
             _ => AppEvent::Quit,
         };
         let _ = from_menu.unbounded_send(event);
@@ -32,9 +35,15 @@ pub fn create(events: UnboundedSender<AppEvent>) -> Result<TrayIcon> {
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
-            } => AppEvent::TogglePopup {
-                x: rect.position.x + f64::from(rect.size.width) / 2.0,
-            },
+            } => {
+                let (left, top) = (rect.position.x as f32, rect.position.y as f32);
+                AppEvent::TogglePopup(Area {
+                    left,
+                    top,
+                    right: left + rect.size.width as f32,
+                    bottom: top + rect.size.height as f32,
+                })
+            }
             TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..

@@ -5,6 +5,7 @@ use crate::studio::Studio;
 use crate::theme::{Palette, palette};
 use crate::ui::drag::{Drag, DragPhase, DragTarget, track};
 use crate::ui::graph::{Graph, label};
+use crate::ui::keyboard::Reachable;
 
 const HEADER: f32 = 26.0;
 const FOOTER: f32 = 28.0;
@@ -22,13 +23,16 @@ pub struct Faders {
     graph: Entity<Graph>,
     dragged: Option<usize>,
     range: f32,
-    _studio_changed: Subscription,
+    _changed: [Subscription; 2],
 }
 
 impl Faders {
     pub fn new(studio: Entity<Studio>, graph: Entity<Graph>, cx: &mut Context<Self>) -> Faders {
         Faders {
-            _studio_changed: cx.observe(&studio, |_, _, cx| cx.notify()),
+            _changed: [
+                cx.observe(&studio, |_, _, cx| cx.notify()),
+                cx.observe(&graph, |_, _, cx| cx.notify()),
+            ],
             studio,
             graph,
             dragged: None,
@@ -149,31 +153,40 @@ impl Render for Faders {
             };
         }
         let range = self.range;
-        div().id("faders").size_full().overflow_x_scroll().child(
-            canvas(
-                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                {
-                    let bands = bands.clone();
-                    move |bounds, hitbox, window, cx| {
-                        let bank = Bank {
-                            bounds,
-                            count: bands.len(),
-                            range,
-                        };
-                        for (index, band) in bands.iter().enumerate() {
-                            let is_selected = index == selected;
-                            let is_on = is_on && band.enabled;
-                            paint(&bank, index, band, (is_selected, is_on), &p, window, cx);
+        div()
+            .id("faders")
+            .role(Role::Group)
+            .aria_label("Equalizer sliders")
+            .track_focus(&self.graph.focus_handle(cx))
+            .reachable(cx)
+            .rounded(px(4.0))
+            .size_full()
+            .overflow_x_scroll()
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    {
+                        let bands = bands.clone();
+                        move |bounds, hitbox, window, cx| {
+                            let bank = Bank {
+                                bounds,
+                                count: bands.len(),
+                                range,
+                            };
+                            for (index, band) in bands.iter().enumerate() {
+                                let is_selected = index == selected;
+                                let is_on = is_on && band.enabled;
+                                paint(&bank, index, band, (is_selected, is_on), &p, window, cx);
+                            }
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                            track(&view, &hitbox, window);
                         }
-                        window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-                        track(&view, &hitbox, window);
-                    }
-                },
+                    },
+                )
+                .h_full()
+                .w_full()
+                .min_w(px(NARROWEST * bands.len() as f32)),
             )
-            .h_full()
-            .w_full()
-            .min_w(px(NARROWEST * bands.len() as f32)),
-        )
     }
 }
 

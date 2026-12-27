@@ -5,6 +5,7 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::screen::Sight;
 use devices::Listen;
 use gpui::{prelude::*, *};
 use link::{Live, Scope, TAP_FRAMES, Tap};
@@ -14,12 +15,16 @@ pub const COLUMNS: usize = 180;
 pub const BARS: usize = 34;
 
 const WINDOW: usize = 4096;
-const FRAME_TIME: Duration = Duration::from_millis(16);
+/// Meters that move thirty times a second look alive, and each time costs drawing the window.
+const FRAME_TIME: Duration = Duration::from_millis(33);
 const BAR_TIME: Duration = Duration::from_millis(45);
 const TRY_AGAIN_AFTER: Duration = Duration::from_millis(500);
 /// With nothing to draw, looking for sound this often is enough.
 const IDLE_CHECK: Duration = Duration::from_millis(120);
 const SILENT_AFTER: Duration = Duration::from_millis(250);
+/// After this long without sound that was there before, the microphone gets opened again. Windows
+/// ends all streams when it sleeps or a device goes away.
+const STUCK_AFTER: Duration = Duration::from_secs(3);
 /// How long no window may have been visible before the microphone is let go.
 const HIDDEN_AFTER: Duration = Duration::from_secs(1);
 
@@ -81,7 +86,7 @@ struct Analyzer {
     input: Vec<f32>,
     output: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
-    decibels: Vec<f32>,
+    power: Vec<f32>,
 }
 
 impl Analyzer {
@@ -95,7 +100,7 @@ impl Analyzer {
             input: transform.make_input_vec(),
             output: transform.make_output_vec(),
             scratch: transform.make_scratch_vec(),
-            decibels: vec![SPECTRUM_FLOOR_DB; WINDOW / 2 + 1],
+            power: vec![0.0; WINDOW / 2 + 1],
             transform,
         }
     }
@@ -110,9 +115,9 @@ impl Analyzer {
             .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
             .expect("the buffers were made by this very transform");
         // A full-scale sine reaches half of the window's sum, which is half of its length.
-        let full_scale = WINDOW as f32 / 4.0;
-        for (decibels, value) in self.decibels.iter_mut().zip(&self.output) {
-            *decibels = 20.0 * (value.norm() / full_scale).max(1e-9).log10();
+        let full_scale = (WINDOW as f32 / 4.0).powi(2);
+        for (power, value) in self.power.iter_mut().zip(&self.output) {
+            *power = value.norm_sqr() / full_scale;
         }
         let hz_per_bin = sample_rate / WINDOW as f32;
         let octaves_per_column = OCTAVES / (COLUMNS - 1) as f32;
@@ -130,17 +135,21 @@ impl Analyzer {
 
     /// The loudest bin in a range, or a value in between two bins when the range is that narrow.
     fn level_between(&self, from: f32, to: f32) -> f32 {
-        let last = self.decibels.len() - 1;
+        let last = self.power.len() - 1;
         let (first, end) = (from.ceil() as usize, to.floor() as usize);
         if first < end {
-            let bins = &self.decibels[first.min(last)..=end.min(last)];
-            return bins.iter().copied().fold(f32::MIN, f32::max);
+            let bins = &self.power[first.min(last)..=end.min(last)];
+            return decibels(bins.iter().copied().fold(0.0, f32::max));
         }
         let middle = (from + to) / 2.0;
         let below = (middle.floor() as usize).min(last - 1);
         let part = (middle - below as f32).clamp(0.0, 1.0);
-        self.decibels[below] * (1.0 - part) + self.decibels[below + 1] * part
+        decibels(self.power[below]) * (1.0 - part) + decibels(self.power[below + 1]) * part
     }
+}
+
+fn decibels(power: f32) -> f32 {
+    10.0 * power.max(1e-18).log10()
 }
 
 pub struct Monitor {
@@ -155,6 +164,7 @@ pub struct Monitor {
     drawn_at: Instant,
     bar_at: Instant,
     tried_at: Option<Instant>,
+    listening_since: Instant,
     seen_at: Instant,
 }
 
@@ -173,6 +183,7 @@ impl Monitor {
             drawn_at: now,
             bar_at: now,
             tried_at: None,
+            listening_since: now,
             seen_at: now,
         }
     }
@@ -186,12 +197,6 @@ impl Monitor {
         }
     }
 
-    /// The part of its time the audio engine needs, from 0 to 1. `None` while nothing plays.
-    pub fn load(&self) -> Option<f32> {
-        let is_moving = self.moved_at.elapsed() < SILENT_AFTER;
-        self.live.as_ref().filter(|_| is_moving).map(Live::load)
-    }
-
     /// Lets go of the device. A window that is still open takes it up again.
     pub fn stop(&mut self) {
         self.live = None;
@@ -201,17 +206,21 @@ impl Monitor {
 
     /// Keeps everything moving until the window is gone. Call it once for each window.
     pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_moving(Sight::new(), window, cx);
+    }
+
+    fn keep_moving(&mut self, mut sight: Sight, window: &mut Window, cx: &mut Context<Self>) {
         let is_still = self.before.is_settled() && self.after.is_settled();
-        if is_still || !window.is_visible() {
+        if is_still || !sight.can_see(window) {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(IDLE_CHECK).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if window.is_visible() {
+                    if sight.can_see(window) {
                         this.step(cx);
                     } else if this.seen_at.elapsed() > HIDDEN_AFTER {
                         this.stop();
                     }
-                    this.run(window, cx);
+                    this.keep_moving(sight, window, cx);
                 });
             })
             .detach();
@@ -222,7 +231,7 @@ impl Monitor {
             if this.drawn_at.elapsed() + refresh / 2 >= FRAME_TIME {
                 this.step(cx);
             }
-            this.run(window, cx);
+            this.keep_moving(sight, window, cx);
         });
     }
 
@@ -254,10 +263,11 @@ impl Monitor {
             let mut peak = 0.0f32;
             let mut target = [0.0; COLUMNS];
             if let Some(live) = self.live.as_ref().filter(|_| !is_silent) {
-                live.read_tap(view.tap, &mut view.samples);
-                let new = &view.samples[TAP_FRAMES - new_frames..];
+                let samples = &mut view.samples[..new_frames.max(WINDOW)];
+                live.read_tap(view.tap, samples);
+                let new = &samples[samples.len() - new_frames..];
                 peak = new.iter().fold(0.0, |peak, sample| peak.max(sample.abs()));
-                target = self.analyzer.columns(&view.samples, sample_rate);
+                target = self.analyzer.columns(samples, sample_rate);
             }
             for (height, target) in view.spectrum.iter_mut().zip(target) {
                 let speed = if target > *height { rise } else { fall };
@@ -295,10 +305,16 @@ impl Monitor {
             self.live = Live::open(source.scope, &key).ok();
             self.position = self.live.as_ref().map_or(0, Live::position);
         }
+        let did_stop =
+            self.moved_at > self.listening_since && self.moved_at.elapsed() > STUCK_AFTER;
+        if did_stop {
+            self.listen = None;
+        }
         if self.listen.is_none()
             && let Some(device) = &source.listen_to
         {
             self.listen = Listen::start(device.clone()).ok();
+            self.listening_since = Instant::now();
         }
     }
 }

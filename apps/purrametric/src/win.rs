@@ -18,7 +18,7 @@ use windows::core::HSTRING;
 
 use crate::app::AppEvent;
 
-fn handle(window: &Window) -> Option<HWND> {
+pub fn handle(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut c_void)),
         _ => None,

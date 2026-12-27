@@ -6,6 +6,7 @@ use crate::monitor::{COLUMNS, Monitor};
 use crate::studio::Studio;
 use crate::theme::{Palette, palette};
 use crate::ui::drag::{Drag, DragPhase, DragTarget, track};
+use crate::ui::keyboard::Reachable;
 
 const LOWEST_HZ: f32 = 20.0;
 const HIGHEST_HZ: f32 = 20_000.0;
@@ -31,7 +32,7 @@ const GRID_HZ: [(f32, &str); 10] = [
 pub enum GraphEvent {
     /// The selection moved.
     Selected,
-    /// A band was right-clicked.
+    /// Somebody wants the menu of the selected band.
     Menu(Point<Pixels>),
 }
 
@@ -152,6 +153,9 @@ pub struct Graph {
     selected: usize,
     range: f32,
     dragged: Option<Grab>,
+    focus: FocusHandle,
+    /// Where the graph was last drawn.
+    drawn_in: Option<Bounds<Pixels>>,
     _studio_changed: Subscription,
 }
 
@@ -163,6 +167,12 @@ struct Grab {
 }
 
 impl EventEmitter<GraphEvent> for Graph {}
+
+impl Focusable for Graph {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl Graph {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Graph {
@@ -177,6 +187,8 @@ impl Graph {
             selected: 0,
             range: NORMAL_RANGE,
             dragged: None,
+            focus: cx.focus_handle().tab_stop(true),
+            drawn_in: None,
             _studio_changed: changed,
         };
         let bands = graph.bands(cx);
@@ -232,7 +244,7 @@ impl Graph {
             return;
         }
         self.studio.update(cx, |studio, cx| {
-            studio.edit(cx, |chain| {
+            studio.edit_once(cx, |chain| {
                 chain.eq.enabled = true;
                 chain.eq.bands.push(band);
             });
@@ -252,13 +264,7 @@ impl Graph {
 
     pub fn remove_selected(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected;
-        self.studio.update(cx, |studio, cx| {
-            studio.edit(cx, |chain| {
-                if selected < chain.eq.bands.len() {
-                    chain.eq.bands.remove(selected);
-                }
-            });
-        });
+        (self.studio).update(cx, |studio, cx| studio.remove_band(selected, cx));
         self.select(selected.saturating_sub(1), cx);
     }
 
@@ -284,11 +290,40 @@ impl Graph {
         }
     }
 
+    /// Selects the next band to the right or left.
+    fn select_beside(&mut self, is_right: bool, cx: &mut Context<Self>) {
+        let bands = self.bands(cx);
+        let mut order: Vec<usize> = (0..bands.len()).collect();
+        order.sort_by(|a, b| bands[*a].freq.total_cmp(&bands[*b].freq));
+        let Some(place) = order.iter().position(|index| *index == self.selected) else {
+            return;
+        };
+        let next = if is_right {
+            order.get(place + 1)
+        } else {
+            place.checked_sub(1).and_then(|place| order.get(place))
+        };
+        if let Some(next) = next {
+            self.select(*next, cx);
+        }
+    }
+
+    fn open_menu(&self, cx: &mut Context<Self>) {
+        if let (Some(band), Some(bounds)) = (self.selected_band(cx), self.drawn_in) {
+            cx.emit(GraphEvent::Menu(self.plot(bounds).node(&band)));
+        }
+    }
+
     pub fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let modifiers = event.keystroke.modifiers;
         let fine = if modifiers.shift { 0.2 } else { 1.0 };
         match event.keystroke.key.as_str() {
             "delete" | "backspace" => self.remove_selected(cx),
+            "insert" => self.add_somewhere(cx),
+            "menu" => self.open_menu(cx),
+            "f10" if modifiers.shift => self.open_menu(cx),
+            "right" if modifiers.control => self.select_beside(true, cx),
+            "left" if modifiers.control => self.select_beside(false, cx),
             "up" if modifiers.control => self.edit_selected(cx, |band| band.q *= 1.0 + 0.1 * fine),
             "down" if modifiers.control => {
                 self.edit_selected(cx, |band| band.q /= 1.0 + 0.1 * fine);
@@ -374,9 +409,10 @@ impl Render for Graph {
         let chain = self.studio.read(cx).chain();
         let (bands, is_on) = (chain.eq.bands, chain.eq.enabled && chain.enabled);
         let selected = self.selected;
-        canvas(
+        let plot = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, cx| {
+                view.update(cx, |view, _| view.drawn_in = Some(bounds));
                 let plot = view.read(cx).plot(bounds);
                 paint_grid(&plot, bounds, &p, window, cx);
                 window.with_content_mask(
@@ -384,7 +420,7 @@ impl Render for Graph {
                         bounds: plot.bounds,
                     }),
                     |window| {
-                        if let Some(band) = bands.get(selected) {
+                        if let Some(band) = bands.get(selected).filter(|it| it.kind.has_gain()) {
                             let zero = plot.y(0.0);
                             area(&plot.curve([band]), zero, p.soft_accent, window);
                         }
@@ -398,7 +434,16 @@ impl Render for Graph {
                 listen(&view, &hitbox, plot, window);
             },
         )
-        .size_full()
+        .size_full();
+        div()
+            .id("graph")
+            .role(Role::Group)
+            .aria_label("Equalizer curve")
+            .track_focus(&self.focus)
+            .reachable(cx)
+            .rounded(px(4.0))
+            .size_full()
+            .child(plot)
     }
 }
 
@@ -565,7 +610,8 @@ fn smooth(heights: &[f32; COLUMNS]) -> impl Iterator<Item = (f32, f32)> {
 }
 
 /// A small picture of an EQ curve, for presets.
-pub fn thumbnail(bands: Vec<Band>, color: Hsla, line_width: f32) -> impl IntoElement {
+pub fn thumbnail(bands: &[Band], color: Hsla, line_width: f32) -> impl IntoElement + use<> {
+    let bands = bands.to_vec();
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {

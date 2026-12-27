@@ -2,12 +2,14 @@ use gpui::{prelude::*, *};
 
 use crate::theme::palette;
 use crate::ui::drag::{Drag, DragPhase, DragTarget, track};
+use crate::ui::keyboard::Reachable;
 
 /// The value changed by hand, from 0 to 1.
 pub struct Slid(pub f32);
 
 /// A horizontal slider from 0 to 1. Double-click puts it back to its usual value.
 pub struct Slider {
+    name: &'static str,
     value: f32,
     usual: f32,
     is_dragging: bool,
@@ -17,8 +19,9 @@ pub struct Slider {
 impl EventEmitter<Slid> for Slider {}
 
 impl Slider {
-    pub fn new(value: f32, usual: f32) -> Slider {
+    pub fn new(name: &'static str, value: f32, usual: f32) -> Slider {
         Slider {
+            name,
             value,
             usual,
             is_dragging: false,
@@ -41,6 +44,23 @@ impl Slider {
             cx.emit(Slid(value));
             cx.notify();
         }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let step = if event.keystroke.modifiers.shift {
+            0.01
+        } else {
+            0.05
+        };
+        let value = match event.keystroke.key.as_str() {
+            "right" | "up" => self.value + step,
+            "left" | "down" => self.value - step,
+            "home" => 0.0,
+            "end" => 1.0,
+            _ => return,
+        };
+        self.change((value * 100.0).round() / 100.0, cx);
+        cx.stop_propagation();
     }
 }
 
@@ -66,7 +86,7 @@ impl Render for Slider {
         let view = cx.entity();
         let p = palette(cx);
         let (value, is_dimmed) = (self.value, self.is_dimmed);
-        canvas(
+        let bar = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let middle = bounds.center().y;
@@ -89,6 +109,18 @@ impl Render for Slider {
                 track(&view, &hitbox, window);
             },
         )
-        .size_full()
+        .size_full();
+        div()
+            .id("slider")
+            .role(Role::Slider)
+            .aria_label(self.name)
+            .aria_numeric_value(f64::from(value * 100.0))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(100.0)
+            .reachable(cx)
+            .on_key_down(cx.listener(Self::key))
+            .rounded(px(6.0))
+            .size_full()
+            .child(bar)
     }
 }

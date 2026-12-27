@@ -15,11 +15,14 @@ use tray_icon::TrayIcon;
 use crate::hosts::Hosts;
 use crate::library::Library;
 use crate::monitor::{Monitor, Source};
+#[cfg(not(feature = "demo"))]
+use crate::neighbours;
+use crate::screen::{self, Area};
 use crate::studio::{Hardware, Studio};
 use crate::ui::popup::{self, Popup};
 use crate::ui::rack::{self, Rack};
 use crate::ui::settings::SettingsPage;
-use crate::ui::text_input;
+use crate::ui::{keyboard, text_input};
 use crate::updates::Updates;
 use crate::win::{OnlyInstance, bring_to_front};
 use crate::{tray, win};
@@ -33,10 +36,11 @@ const SAME_CLICK: Duration = Duration::from_millis(250);
 pub enum AppEvent {
     ShowWindow,
     CloseWindow,
-    /// `x` is the middle of the tray icon, in pixels of the screen.
-    TogglePopup {
-        x: f64,
-    },
+    ShowSettings,
+    /// Shows what the virtual microphone needs.
+    ExplainVirtualMic,
+    /// Where the tray icon is.
+    TogglePopup(Area),
     ClosePopup,
     DevicesChanged,
     HostReport {
@@ -77,10 +81,13 @@ struct Desk {
     window: Option<WindowHandle<Rack>>,
     popup: Option<WindowHandle<Popup>>,
     popup_closed_at: Option<Instant>,
+    /// Where the window was when it was closed.
+    last_place: Option<(WindowBounds, Option<DisplayId>)>,
 }
 
 pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<()> {
     text_input::bind_keys(cx);
+    keyboard::bind_keys(cx);
     let (events, inbox) = unbounded();
     instance.watch(events.clone())?;
     let com = Com::start();
@@ -121,6 +128,15 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
     #[cfg(feature = "demo")]
     crate::demo::speak();
     let _ = events.unbounded_send(AppEvent::DevicesChanged);
+    #[cfg(feature = "demo")]
+    let start = Start {
+        in_tray: start.in_tray || crate::demo::has("popup"),
+    };
+    #[cfg(feature = "demo")]
+    if crate::demo::has("popup") {
+        let icon = crate::demo::tray_icon();
+        let _ = events.unbounded_send(AppEvent::TogglePopup(icon));
+    }
     if !start.in_tray {
         let _ = events.unbounded_send(AppEvent::ShowWindow);
     }
@@ -133,6 +149,7 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
         window: None,
         popup: None,
         popup_closed_at: None,
+        last_place: None,
     };
     cx.spawn(async move |cx| {
         app.run(inbox, cx).await;
@@ -165,26 +182,37 @@ impl Desk {
     async fn handle(&mut self, event: AppEvent, cx: &mut AsyncApp) -> Result<()> {
         match event {
             AppEvent::ShowWindow => {
-                self.close_popup(cx);
-                match self.window {
-                    Some(window) => window.update(cx, |_, window, _| bring_to_front(window))?,
-                    None => self.window = Some(self.open_window(cx).await?),
-                }
+                self.show_window(cx).await?;
+            }
+            AppEvent::ShowSettings => {
+                let window = self.show_window(cx).await?;
+                window.update(cx, |rack, window, cx| rack.show_settings(true, window, cx))?;
+            }
+            AppEvent::ExplainVirtualMic => {
+                let window = self.show_window(cx).await?;
+                window.update(cx, |rack, window, cx| rack.explain_virtual_mic(window, cx))?;
             }
             AppEvent::CloseWindow => {
                 if let Some(window) = self.window.take() {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    self.last_place = window
+                        .update(cx, |_, window, cx| {
+                            let display = window.display(cx).map(|display| display.id());
+                            let place = window.window_bounds();
+                            window.remove_window();
+                            (place, display)
+                        })
+                        .ok();
                 }
                 self.rest(cx).await?;
             }
-            AppEvent::TogglePopup { x } => {
+            AppEvent::TogglePopup(icon) => {
                 let is_same_click =
                     (self.popup_closed_at).is_some_and(|at| at.elapsed() < SAME_CLICK);
                 if self.popup.is_some() {
                     self.close_popup(cx);
                     self.rest(cx).await?;
                 } else if !is_same_click {
-                    self.popup = Some(self.open_popup(x, cx).await?);
+                    self.popup = Some(self.open_popup(icon, cx).await?);
                 }
             }
             AppEvent::ClosePopup => {
@@ -211,6 +239,17 @@ impl Desk {
             AppEvent::Quit => {}
         }
         Ok(())
+    }
+
+    async fn show_window(&mut self, cx: &mut AsyncApp) -> Result<WindowHandle<Rack>> {
+        self.close_popup(cx);
+        if let Some(window) = self.window {
+            window.update(cx, |_, window, _| bring_to_front(window))?;
+            return Ok(window);
+        }
+        let window = self.open_window(cx).await?;
+        self.window = Some(window);
+        Ok(window)
     }
 
     fn close_popup(&mut self, cx: &mut AsyncApp) {
@@ -246,9 +285,16 @@ impl Desk {
         let (studio, library) = (self.studio.clone(), self.library.clone());
         let (monitor, settings) = (self.monitor.clone(), self.settings.clone());
         let events = self.events.clone();
+        let (place, display_id) = self.last_place.unwrap_or_else(|| {
+            let place = cx.update(|cx| first_place(cx));
+            (WindowBounds::Windowed(place), None)
+        });
         cx.update(|cx| {
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, rack::SIZE, cx)),
+                window_bounds: Some(place),
+                display_id,
+                #[cfg(feature = "demo")]
+                focus: !crate::demo::has("quiet"),
                 window_min_size: Some(rack::SMALLEST),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Purrametric".into()),
@@ -258,6 +304,8 @@ impl Desk {
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
+                #[cfg(feature = "demo")]
+                crate::demo::scale(window);
                 window.on_window_should_close(cx, move |_, _| {
                     let _ = events.unbounded_send(AppEvent::CloseWindow);
                     false
@@ -268,23 +316,15 @@ impl Desk {
         .await
     }
 
-    async fn open_popup(&self, x: f64, cx: &mut AsyncApp) -> Result<WindowHandle<Popup>> {
-        const MARGIN: f32 = 12.0;
+    async fn open_popup(&self, icon: Area, cx: &mut AsyncApp) -> Result<WindowHandle<Popup>> {
         self.wake(cx).await?;
         let (studio, monitor) = (self.studio.clone(), self.monitor.clone());
         let events = self.events.clone();
         cx.update(|cx| {
-            let height = popup::height(studio.read(cx));
-            let screen = (cx.primary_display())
-                .map(|display| display.visible_bounds())
-                .unwrap_or_default();
-            let left = (px(x as f32) - px(popup::WIDTH / 2.0))
-                .min(screen.right() - px(popup::WIDTH + MARGIN))
-                .max(screen.left() + px(MARGIN));
-            let top = screen.bottom() - px(height + MARGIN);
-            let bounds = Bounds::new(point(left, top), size(px(popup::WIDTH), px(height)));
+            let place = screen::place_popup(icon, popup::SIZE);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: place.map(|(_, bounds)| WindowBounds::Windowed(bounds)),
+                display_id: place.map(|(display, _)| display),
                 titlebar: None,
                 kind: WindowKind::PopUp,
                 is_movable: false,
@@ -293,12 +333,30 @@ impl Desk {
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {
+                #[cfg(feature = "demo")]
+                crate::demo::scale(window);
+                #[cfg(feature = "demo")]
+                if crate::demo::has("quiet") {
+                    return cx.new(|cx| Popup::new(studio, monitor, events, window, cx));
+                }
                 window.activate_window();
                 cx.new(|cx| Popup::new(studio, monitor, events, window, cx))
             })
         })
         .await
     }
+}
+
+/// In the middle of the screen, as large as the window likes to be or as the screen allows.
+fn first_place(cx: &App) -> Bounds<Pixels> {
+    const MARGIN: Pixels = px(12.0);
+    let Some(display) = cx.primary_display() else {
+        return Bounds::new(Point::default(), rack::SIZE);
+    };
+    let free = display.visible_bounds();
+    let height = rack::SIZE.height.min(free.size.height - MARGIN * 2.0);
+    let size = size(rack::SIZE.width, height.max(rack::SMALLEST.height));
+    Bounds::centered_at(free.center(), size)
 }
 
 #[cfg(not(feature = "demo"))]
@@ -310,8 +368,13 @@ fn find_hardware() -> Result<Hardware> {
         let state = setup::state(&id);
         (id, state)
     });
+    let neighbours = devices.iter().filter_map(|device| {
+        let id = device.id.clone();
+        neighbours::on_device(&id).map(|name| (id, name))
+    });
     Ok(Hardware {
         attached: attached.collect(),
+        neighbours: neighbours.collect(),
         cables: devices::cables()?,
         devices,
     })
@@ -331,7 +394,7 @@ pub fn source_of(studio: &Studio) -> Option<Source> {
     let device = studio.selected()?;
     let Settings { devices, .. } = &studio.settings;
     let chain = &devices.get(&device.id)?.chain;
-    if !chain.enabled {
+    if !studio.is_working(&device.id) {
         return None;
     }
     if cfg!(feature = "demo") {

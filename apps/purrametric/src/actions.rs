@@ -5,12 +5,13 @@ use std::path::PathBuf;
 
 use chain::message::FoundPlugin;
 use chain::{Flow, Plugin};
+use devices::Device;
 use futures::channel::oneshot;
 use gpui::{prelude::*, *};
 use setup::{Problem, State, Task as SetupTask};
 
 use crate::library::Library;
-use crate::studio::Studio;
+use crate::studio::{SetupWork, Studio};
 use crate::updates::Updates;
 
 /// Starts or stops processing the selected device's sound. The first time, Windows has to be
@@ -21,24 +22,51 @@ pub fn turn_device(studio: &Entity<Studio>, is_on: bool, cx: &mut App) {
     };
     let route = &studio.read(cx).chain().route;
     let is_routed = route.to_virtual_mic && device.flow == Flow::Recording;
-    if !is_on || is_routed || studio.read(cx).setup_state(&device.id) == State::Attached {
+    if !is_on {
         studio.update(cx, |studio, cx| {
-            studio.edit(cx, |chain| chain.enabled = is_on);
+            studio.edit(cx, |chain| chain.enabled = false);
         });
+    } else if is_routed || studio.read(cx).setup_state(&device.id) == State::Attached {
+        studio.update(cx, |studio, cx| studio.turn_on(&device, cx));
+    } else {
+        set_up_device(studio, device, cx);
+    }
+}
+
+/// Attaches a device, or repairs it if it was attached before, and turns it on.
+pub fn set_up_device(studio: &Entity<Studio>, device: Device, cx: &mut App) {
+    if studio.read(cx).being_set_up.is_some() {
         return;
     }
-    let task = SetupTask::Attach(vec![device.id.clone()]);
+    let (work, task) = match studio.read(cx).setup_state(&device.id) {
+        State::Damaged => (SetupWork::Repair, SetupTask::Repair),
+        _ => (
+            SetupWork::Attach,
+            SetupTask::Attach(vec![device.id.clone()]),
+        ),
+    };
+    studio.update(cx, |studio, cx| {
+        studio.being_set_up = Some((device.id.clone(), work));
+        cx.notify();
+    });
     run_setup(studio, task, cx, move |studio, result, cx| {
-        studio.update(cx, |studio, cx| match result {
-            Ok(()) => {
-                studio.select(&device.id, cx);
-                studio.edit(cx, |chain| chain.enabled = true);
+        studio.update(cx, |studio, cx| {
+            studio.being_set_up = None;
+            match (result, work) {
+                (Ok(()), SetupWork::Attach) => studio.turn_on(&device, cx),
+                (Ok(()), SetupWork::Repair) => {
+                    studio.turn_on(&device, cx);
+                    studio.tell("Repaired. The sound goes through Purrametric again.");
+                }
+                (Err(Problem::Refused), _) => {
+                    studio.tell("Windows didn't get your permission, so nothing changed.");
+                }
+                (Err(Problem::Failed(reason)), _) => {
+                    studio.warn(format!("{} couldn't be set up. {reason}", device.name));
+                    studio.show_window();
+                }
             }
-            Err(Problem::Refused) => {}
-            Err(Problem::Failed(reason)) => {
-                studio.warn(format!("“{}” couldn't be set up. {reason}", device.name));
-                cx.notify();
-            }
+            cx.notify();
         });
     });
 }
@@ -51,7 +79,11 @@ pub fn run_setup(
     done: impl FnOnce(Entity<Studio>, Result<(), Problem>, &mut App) + 'static,
 ) {
     let studio = studio.clone();
-    let work = (cx.background_executor()).spawn(async move { setup::run_elevated(&task) });
+    #[cfg(not(feature = "demo"))]
+    let run = setup::run_elevated;
+    #[cfg(feature = "demo")]
+    let run = crate::demo::run_setup;
+    let work = (cx.background_executor()).spawn(async move { run(&task) });
     cx.spawn(async move |cx| {
         let result = work.await;
         cx.update(|cx| {
@@ -70,7 +102,10 @@ pub fn use_virtual_mic(studio: &Entity<Studio>, is_on: bool, cx: &mut App) -> bo
         return false;
     }
     studio.update(cx, |studio, cx| {
-        studio.edit(cx, |chain| chain.route.to_virtual_mic = is_on);
+        studio.edit(cx, |chain| {
+            chain.route.to_virtual_mic = is_on;
+            chain.enabled |= is_on;
+        });
     });
     true
 }

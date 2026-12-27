@@ -1,7 +1,7 @@
 //! Everything the windows show and change: devices, their chains, presets and the state of the
 //! parts that make the sound.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -22,17 +22,34 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// Changes closer together than this are one step to undo, such as a whole drag.
 const SAME_GESTURE: Duration = Duration::from_millis(700);
 const MAX_UNDO: usize = 100;
-const MAX_NOTICES: usize = 4;
+const MAX_PROBLEMS: usize = 3;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
+/// A word about what just happened, which goes away by itself.
+#[derive(Clone)]
+pub struct Remark {
     pub text: SharedString,
-    pub is_problem: bool,
+    pub undo: Option<Undo>,
+    pub said_at: Instant,
+}
+
+#[derive(Clone)]
+pub enum Undo {
+    LastEdit,
+    /// Deleting or replacing this one.
+    Preset(Preset),
+}
+
+/// What is being done to a device with administrator rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupWork {
+    Attach,
+    Repair,
 }
 
 struct Step {
     device: String,
     chain: Chain,
+    preset: Option<String>,
 }
 
 /// What this PC has, which takes a moment to find out.
@@ -42,6 +59,8 @@ pub struct Hardware {
     pub cables: Vec<Cable>,
     /// The devices whose sound goes through the audio engine's part of Purrametric.
     pub attached: HashMap<String, State>,
+    /// Programs whose effects are set up on a device too, by device.
+    pub neighbours: HashMap<String, &'static str>,
 }
 
 pub struct Studio {
@@ -51,7 +70,12 @@ pub struct Studio {
     pub devices: Vec<Device>,
     pub cables: Vec<Cable>,
     attached: HashMap<String, State>,
-    pub notices: Vec<Notice>,
+    neighbours: HashMap<String, &'static str>,
+    accepted_neighbours: HashSet<String>,
+    pub being_set_up: Option<(String, SetupWork)>,
+    /// What didn't work, until somebody has read it.
+    pub problems: Vec<SharedString>,
+    pub remark: Option<Remark>,
     pub hosts: Hosts,
     events: UnboundedSender<AppEvent>,
     files: HashMap<String, SettingsFile>,
@@ -74,7 +98,11 @@ impl Studio {
             devices: Vec::new(),
             cables: Vec::new(),
             attached: HashMap::new(),
-            notices: Vec::new(),
+            neighbours: HashMap::new(),
+            accepted_neighbours: HashSet::new(),
+            being_set_up: None,
+            problems: Vec::new(),
+            remark: None,
             hosts,
             events,
             files: HashMap::new(),
@@ -83,6 +111,13 @@ impl Studio {
             last_edit: None,
             saving: None,
         };
+        #[cfg(feature = "demo")]
+        {
+            studio.own_presets = crate::demo::own_presets();
+            studio.problems = (crate::demo::problems().into_iter())
+                .map(Into::into)
+                .collect();
+        }
         if let Some(problem) = problem {
             studio.warn(format!(
                 "Your settings couldn't be read, so this starts fresh. {problem}"
@@ -92,26 +127,39 @@ impl Studio {
     }
 
     pub fn warn(&mut self, text: impl Into<SharedString>) {
-        self.notify_user(text, true);
+        let text = text.into();
+        self.problems.retain(|problem| *problem != text);
+        self.problems.push(text);
+        let extra = self.problems.len().saturating_sub(MAX_PROBLEMS);
+        self.problems.drain(..extra);
     }
 
     pub fn tell(&mut self, text: impl Into<SharedString>) {
-        self.notify_user(text, false);
+        self.remark(text, None);
     }
 
-    fn notify_user(&mut self, text: impl Into<SharedString>, is_problem: bool) {
-        let text = text.into();
-        self.notices.retain(|notice| notice.text != text);
-        self.notices.push(Notice { text, is_problem });
-        let extra = self.notices.len().saturating_sub(MAX_NOTICES);
-        self.notices.drain(..extra);
+    fn remark(&mut self, text: impl Into<SharedString>, undo: Option<Undo>) {
+        self.remark = Some(Remark {
+            text: text.into(),
+            undo,
+            said_at: Instant::now(),
+        });
     }
 
     pub fn dismiss(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.notices.len() {
-            self.notices.remove(index);
+        if index < self.problems.len() {
+            self.problems.remove(index);
             cx.notify();
         }
+    }
+
+    pub fn undo_remarked(&mut self, cx: &mut Context<Self>) {
+        match self.remark.take().and_then(|remark| remark.undo) {
+            Some(Undo::LastEdit) => self.undo(cx),
+            Some(Undo::Preset(preset)) => self.add_preset(preset, cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     // Devices
@@ -121,11 +169,16 @@ impl Studio {
         let _ = self.events.unbounded_send(AppEvent::DevicesChanged);
     }
 
+    pub fn show_window(&self) {
+        let _ = self.events.unbounded_send(AppEvent::ShowWindow);
+    }
+
     pub fn set_hardware(&mut self, hardware: Hardware, cx: &mut Context<Self>) {
         let is_first_time = self.devices.is_empty();
         self.devices = hardware.devices;
         self.cables = hardware.cables;
         self.attached = hardware.attached;
+        self.neighbours = hardware.neighbours;
         let is_known = |id: &String| self.devices.iter().any(|device| device.id == *id);
         if !self.settings.selected.as_ref().is_some_and(is_known) {
             let choice = self.first_choice();
@@ -165,6 +218,61 @@ impl Studio {
             .get(device)
             .copied()
             .unwrap_or(State::Detached)
+    }
+
+    /// Whether the sound gets processed without going through the audio engine's part.
+    fn is_routed(&self, device: &str) -> bool {
+        (self.settings.devices.get(device))
+            .is_some_and(|it| it.flow == Flow::Recording && it.chain.route.to_virtual_mic)
+    }
+
+    /// Whether a device is turned on. Its sound may still pass unchanged if the setup is damaged.
+    pub fn is_on(&self, device: &str) -> bool {
+        let is_set_up = self.is_routed(device) || self.setup_state(device) != State::Detached;
+        is_set_up && (self.chain_of(device)).is_some_and(|chain| chain.enabled)
+    }
+
+    /// Whether a device's sound really gets processed.
+    pub fn is_working(&self, device: &str) -> bool {
+        self.is_on(device)
+            && (self.is_routed(device) || self.setup_state(device) == State::Attached)
+    }
+
+    pub fn is_selected(&self, what: impl Fn(&Self, &str) -> bool) -> bool {
+        (self.selected()).is_some_and(|device| what(self, &device.id))
+    }
+
+    /// Another program that changes the sound of this device on top of ours.
+    pub fn neighbour(&self, device: &str) -> Option<&'static str> {
+        (self.neighbours.get(device).copied())
+            .filter(|_| !self.accepted_neighbours.contains(device))
+    }
+
+    /// Stops pointing out the other program for now.
+    pub fn accept_neighbour(&mut self, device: &str, cx: &mut Context<Self>) {
+        self.accepted_neighbours.insert(device.to_owned());
+        cx.notify();
+    }
+
+    /// Turns a device's processing on, and the first time also what a microphone most likely
+    /// needs, because an EQ without bands does nothing anybody could hear.
+    pub fn turn_on(&mut self, device: &Device, cx: &mut Context<Self>) {
+        let is_first_time = self
+            .chain_of(&device.id)
+            .is_none_or(|chain| *chain == Chain::default());
+        let wants_quiet = is_first_time && device.flow == Flow::Recording;
+        self.edit_device(&device.id, &device.name, device.flow, cx, |chain| {
+            chain.enabled = true;
+            chain.noise.enabled |= wants_quiet;
+        });
+        if is_first_time {
+            self.tell(if wants_quiet {
+                "Noise suppression is on. Pick a preset or add a band to go on."
+            } else {
+                "It's on. Pick a preset or add a band to hear a difference."
+            });
+        }
+        cx.notify();
     }
 
     /// The virtual cable a microphone's sound goes into, or would go into.
@@ -236,15 +344,24 @@ impl Studio {
             self.undo.push(Step {
                 device: id.to_owned(),
                 chain: before,
+                preset: settings.preset.clone(),
             });
             let extra = self.undo.len().saturating_sub(MAX_UNDO);
             self.undo.drain(..extra);
         }
         self.redo.clear();
+        self.forget_last_edit();
         self.last_edit = Some(Instant::now());
         self.publish(id);
         self.save_soon(cx);
         cx.notify();
+    }
+
+    /// Changes the chain in a step of its own, however soon it comes after another one.
+    pub fn edit_once(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Chain)) {
+        self.last_edit = None;
+        self.edit(cx, change);
+        self.last_edit = None;
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
@@ -264,16 +381,23 @@ impl Studio {
     /// Puts a chain back and returns the step that reverts that.
     fn restore(&mut self, step: Step, cx: &mut Context<Self>) -> Option<Step> {
         let settings = self.settings.devices.get_mut(&step.device)?;
-        let replaced = std::mem::replace(&mut settings.chain, step.chain);
+        let replaced = Step {
+            chain: std::mem::replace(&mut settings.chain, step.chain),
+            preset: std::mem::replace(&mut settings.preset, step.preset),
+            device: step.device.clone(),
+        };
         self.settings.selected = Some(step.device.clone());
         self.last_edit = None;
+        self.forget_last_edit();
         self.publish(&step.device);
         self.save_soon(cx);
         cx.notify();
-        Some(Step {
-            device: step.device,
-            chain: replaced,
-        })
+        Some(replaced)
+    }
+
+    /// Takes back the offer to undo something once that isn't the last thing that happened.
+    fn forget_last_edit(&mut self) {
+        (self.remark).take_if(|remark| matches!(remark.undo, Some(Undo::LastEdit)));
     }
 
     // Presets
@@ -302,12 +426,10 @@ impl Studio {
         else {
             return;
         };
-        self.last_edit = None;
-        self.edit(cx, |chain| {
+        self.edit_once(cx, |chain| {
             chain.eq = preset.eq.clone();
             chain.noise = preset.noise.unwrap_or(chain.noise);
         });
-        self.last_edit = None;
         self.remember_preset(Some(preset.name));
         self.save_soon(cx);
         cx.notify();
@@ -331,10 +453,20 @@ impl Studio {
             eq: self.chain().eq,
             noise: None,
         };
+        let replaced = self.own_preset(name).cloned();
         self.add_preset(preset, cx);
         self.edit(cx, |_| ());
+        let text = match &replaced {
+            Some(_) => format!("Saved over “{name}”."),
+            None => format!("Saved “{name}”."),
+        };
+        self.remark(text, replaced.map(Undo::Preset));
         self.remember_preset(Some(name.to_owned()));
         self.save_soon(cx);
+    }
+
+    pub fn own_preset(&self, name: &str) -> Option<&Preset> {
+        self.own_presets.iter().find(|own| own.name == name)
     }
 
     pub fn add_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
@@ -349,8 +481,14 @@ impl Studio {
     }
 
     pub fn delete_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(preset) = self.own_preset(name).cloned() else {
+            return;
+        };
         match store::delete_preset(name) {
-            Ok(()) => self.own_presets.retain(|own| own.name != name),
+            Ok(()) => {
+                self.own_presets.retain(|own| own.name != name);
+                self.remark(format!("Deleted “{name}”."), Some(Undo::Preset(preset)));
+            }
             Err(error) => self.warn(format!("“{name}” couldn't be deleted: {error}")),
         }
         cx.notify();
@@ -360,26 +498,46 @@ impl Studio {
 
     pub fn plugin_state(&self, plugin: &str) -> Option<&PluginState> {
         #[cfg(feature = "demo")]
-        return Some(&crate::demo::PLUGINS_WORK);
+        return Some(crate::demo::plugin_state(plugin));
         #[cfg(not(feature = "demo"))]
         self.hosts
             .plugin_state(self.settings.selected.as_ref()?, plugin)
     }
 
     pub fn add_plugin(&mut self, plugin: Plugin, cx: &mut Context<Self>) {
-        self.last_edit = None;
-        self.edit(cx, |chain| chain.plugins.push(plugin));
+        self.edit_once(cx, |chain| chain.plugins.push(plugin));
     }
 
     pub fn remove_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.last_edit = None;
-        self.edit(cx, |chain| chain.plugins.retain(|plugin| plugin.id != id));
+        let plugins = self.chain().plugins;
+        if let Some(plugin) = plugins.iter().find(|plugin| plugin.id == id) {
+            self.edit_once(cx, |chain| chain.plugins.retain(|plugin| plugin.id != id));
+            self.remark(format!("Removed {}.", plugin.name), Some(Undo::LastEdit));
+            cx.notify();
+        }
+    }
+
+    pub fn switch_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.edit(cx, |chain| {
+            for plugin in chain.plugins.iter_mut().filter(|plugin| plugin.id == id) {
+                plugin.enabled = !plugin.enabled;
+            }
+        });
+    }
+
+    pub fn remove_band(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.eq().bands.len() {
+            self.edit_once(cx, |chain| {
+                chain.eq.bands.remove(index);
+            });
+            self.remark(format!("Removed band {}.", index + 1), Some(Undo::LastEdit));
+            cx.notify();
+        }
     }
 
     /// Moves a plugin so it ends up at `to`.
     pub fn move_plugin(&mut self, id: &str, to: usize, cx: &mut Context<Self>) {
-        self.last_edit = None;
-        self.edit(cx, |chain| {
+        self.edit_once(cx, |chain| {
             if let Some(from) = chain.plugins.iter().position(|plugin| plugin.id == id) {
                 let plugin = chain.plugins.remove(from);
                 let to = to.min(chain.plugins.len());

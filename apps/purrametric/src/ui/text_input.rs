@@ -81,7 +81,7 @@ impl Focusable for TextInput {
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> TextInput {
         TextInput {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             placeholder: placeholder.into(),
             selected: 0..0,
@@ -372,6 +372,8 @@ impl Render for TextInput {
         let is_focused = self.focus.is_focused(window);
         div()
             .id("text")
+            .role(Role::TextInput)
+            .aria_label(self.placeholder.clone())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Backspace, _, cx| {

@@ -2,6 +2,7 @@ use gpui::{prelude::*, *};
 
 use crate::theme::palette;
 use crate::ui::drag::{Drag, DragPhase, DragTarget, track};
+use crate::ui::keyboard::Reachable;
 
 /// The value changed by hand.
 pub struct Entered(pub f32);
@@ -52,7 +53,7 @@ impl NumberField {
             is_fresh: false,
             dragged_from: None,
             did_move: false,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             _blur: None,
         }
     }
@@ -123,17 +124,8 @@ impl NumberField {
         let key = event.keystroke.key.as_str();
         match (key, &mut self.typed) {
             ("enter", None) => self.start_typing(window, cx),
-            ("enter" | "tab", Some(_)) => {
-                self.finish(cx);
-                if key == "tab" {
-                    return;
-                }
-                window.blur(cx);
-            }
-            ("escape", Some(_)) => {
-                self.typed = None;
-                window.blur(cx);
-            }
+            ("enter", Some(_)) => self.finish(cx),
+            ("escape", Some(_)) => self.typed = None,
             ("up", _) => self.nudge(1.0, cx),
             ("down", _) => self.nudge(-1.0, cx),
             ("backspace", Some(typed)) => {
@@ -142,19 +134,22 @@ impl NumberField {
                 }
                 typed.pop();
             }
-            (_, Some(typed)) => {
+            (_, typed) => {
                 let text = event.keystroke.key_char.as_deref().unwrap_or_default();
                 let is_number =
                     |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | 'k' | 'K');
                 if text.is_empty() || !text.chars().all(is_number) {
                     return;
                 }
+                if typed.is_none() {
+                    self.start_typing(window, cx);
+                }
+                let typed = self.typed.get_or_insert_default();
                 if std::mem::take(&mut self.is_fresh) {
                     typed.clear();
                 }
                 typed.push_str(text);
             }
-            _ => return,
         }
         cx.stop_propagation();
         cx.notify();
@@ -226,8 +221,12 @@ impl Render for NumberField {
         let text = self.typed.clone().unwrap_or_else(|| self.text());
         div()
             .id("number")
+            .role(Role::SpinButton)
+            .aria_label(self.unit)
+            .aria_numeric_value(f64::from(self.value))
             .relative()
             .track_focus(&self.focus)
+            .reachable(cx)
             .on_key_down(cx.listener(Self::key))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let lines = event.delta.pixel_delta(px(20.0)).y.as_f32() / 20.0;

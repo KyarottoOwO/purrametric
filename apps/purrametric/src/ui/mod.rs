@@ -1,9 +1,11 @@
 pub mod drag;
 pub mod faders;
 pub mod graph;
+pub mod keyboard;
 pub mod live;
 pub mod notes;
 pub mod number;
+pub mod part;
 pub mod pickers;
 pub mod popup;
 pub mod rack;

@@ -75,3 +75,15 @@ pub fn wire(wire: Wire, cx: &App) -> impl IntoElement {
     .bottom_0()
     .w(px(GUTTER))
 }
+
+/// A piece of plain wire between modules.
+pub fn bar(is_live: bool, cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(MIDDLE - 1.0))
+        .w(px(2.0))
+        .bg(if is_live { p.accent } else { p.strong_line })
+}

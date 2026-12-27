@@ -7,6 +7,7 @@ use crate::autostart;
 use crate::library::Library;
 use crate::studio::Studio;
 use crate::theme::{Palette, palette};
+use crate::ui::keyboard::Reachable;
 use crate::ui::widgets::*;
 use crate::updates::{UpdateState, Updates, VERSION};
 
@@ -70,6 +71,8 @@ impl SettingsPage {
                 .role(Role::RadioButton)
                 .aria_label(theme.name())
                 .aria_selected(is_current)
+                .reachable(cx)
+                .rounded(px(9.0))
                 .flex()
                 .flex_1()
                 .flex_col()

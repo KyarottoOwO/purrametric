@@ -1,6 +1,9 @@
+use std::rc::Rc;
+
 use gpui::{prelude::*, *};
 
 use crate::theme::palette;
+use crate::ui::keyboard::{NextControl, PreviousControl, Reachable, Walk};
 
 pub fn icon(name: &'static str, pixels: f32, color: Hsla) -> Svg {
     svg()
@@ -29,6 +32,7 @@ pub fn toggle(
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(is_on.into())
+        .reachable(cx)
         .flex_none()
         .cursor_pointer()
         .w(px(32.0))
@@ -59,6 +63,7 @@ pub fn button(id: impl Into<ElementId>, look: Look, cx: &App) -> Stateful<Div> {
     let button = div()
         .id(id)
         .role(Role::Button)
+        .reachable(cx)
         .flex()
         .flex_none()
         .items_center()
@@ -138,6 +143,7 @@ pub enum Hang {
 pub fn popover(
     hang: Hang,
     content: impl IntoElement,
+    walk: &Rc<Walk>,
     window: &Window,
     cx: &App,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
@@ -152,6 +158,7 @@ pub fn popover(
     place.children(floating(
         anchored().anchor(anchor),
         content,
+        walk,
         window,
         cx,
         on_close,
@@ -162,6 +169,7 @@ pub fn popover(
 pub fn popover_at(
     at: Point<Pixels>,
     content: impl IntoElement,
+    walk: &Rc<Walk>,
     window: &Window,
     cx: &App,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
@@ -169,6 +177,7 @@ pub fn popover_at(
     div().absolute().children(floating(
         anchored().position(at),
         content,
+        walk,
         window,
         cx,
         on_close,
@@ -178,6 +187,7 @@ pub fn popover_at(
 fn floating(
     place: Anchored,
     content: impl IntoElement,
+    walk: &Rc<Walk>,
     window: &Window,
     cx: &App,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
@@ -191,8 +201,17 @@ fn floating(
             cx.stop_propagation();
             on_close(window, cx);
         });
+    let (keys, next, previous) = (walk.clone(), walk.clone(), walk.clone());
     let panel = div()
         .occlude()
+        .track_focus(&walk.panel)
+        .on_key_down(move |event, window, cx| {
+            if keys.key(event, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .on_action(move |_: &NextControl, window, cx| next.tab(true, window, cx))
+        .on_action(move |_: &PreviousControl, window, cx| previous.tab(false, window, cx))
         .bg(p.panel)
         .border_1()
         .border_color(p.strong_line)
@@ -214,6 +233,8 @@ pub fn menu_row(id: impl Into<ElementId>, is_chosen: bool, cx: &App) -> Stateful
     let p = palette(cx);
     div()
         .id(id)
+        .role(Role::MenuItem)
+        .aria_selected(is_chosen)
         .flex()
         .items_center()
         .gap(px(10.0))

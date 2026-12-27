@@ -10,6 +10,9 @@ mod hosts;
 mod job;
 mod library;
 mod monitor;
+#[cfg(not(feature = "demo"))]
+mod neighbours;
+mod screen;
 mod studio;
 mod theme;
 mod tray;
