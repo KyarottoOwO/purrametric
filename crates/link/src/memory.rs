@@ -7,7 +7,8 @@ use std::os::windows::io::AsRawHandle;
 use std::ptr::NonNull;
 
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, E_ACCESSDENIED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -18,7 +19,6 @@ use windows::Win32::System::Memory::{
     MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READONLY, PAGE_READWRITE,
     UnmapViewOfFile,
 };
-use windows::Win32::System::SystemServices::MAXIMUM_WAIT_OBJECTS;
 use windows::Win32::System::Threading::{
     CREATE_EVENT, CreateEventExW, CreateEventW, EVENT_MODIFY_STATE, INFINITE,
     SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -94,6 +94,7 @@ unsafe impl<T: Shared> Send for Mapping<T> {}
 unsafe impl<T: Shared> Sync for Mapping<T> {}
 
 impl<T: Shared> Mapping<T> {
+    /// The memory with this name, made if nobody has yet.
     pub fn create(name: &str) -> io::Result<Mapping<T>> {
         let security = Security::shared_with_user()?;
         let size = size_of::<T>() as u64;
@@ -110,8 +111,9 @@ impl<T: Shared> Mapping<T> {
         };
         match section {
             Ok(section) => Mapping::map(Handle(section), FILE_MAP_READ | FILE_MAP_WRITE),
-            // One that exists is opened with full rights here, which ordinary processes lack.
-            Err(error) => Mapping::open(name).map_err(|_| error.into()),
+            // Creating asks for every right, which only the system gets on what is there already.
+            Err(error) if error.code() == E_ACCESSDENIED => Mapping::open(name),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -220,15 +222,10 @@ impl Event {
 
     /// Waits until one of up to 64 events is set, or for ever without a timeout.
     pub fn wait_any(events: &[&Event], timeout_ms: Option<u32>) -> io::Result<Wait> {
-        // Audio threads wait here, so this doesn't allocate.
-        let mut handles = [HANDLE::default(); MAXIMUM_WAIT_OBJECTS as usize];
-        for (handle, event) in handles.iter_mut().zip(events) {
-            *handle = event.0.0;
-        }
-        let handles = &handles[..events.len()];
+        let handles: Vec<HANDLE> = events.iter().map(|event| event.0.0).collect();
         // SAFETY: all handles are valid for the call.
         let result =
-            unsafe { WaitForMultipleObjects(handles, false, timeout_ms.unwrap_or(INFINITE)) };
+            unsafe { WaitForMultipleObjects(&handles, false, timeout_ms.unwrap_or(INFINITE)) };
         if result == WAIT_TIMEOUT {
             return Ok(Wait::TimedOut);
         }

@@ -519,6 +519,16 @@ mod tests {
     }
 
     #[test]
+    fn memory_somebody_still_looks_at_can_be_used_again() {
+        let window = live("again");
+        let key = format!("test-{}-again", std::process::id());
+        let again = Live::create(Scope::Session, &key).unwrap();
+        again.write_tap(Tap::After, &[0.5; 2], 2);
+        again.advance(1, 0.0);
+        assert_eq!(window.position(), 1);
+    }
+
+    #[test]
     fn taps_show_the_newest_sound_and_one_owner_at_a_time() {
         let live = live("taps");
         live.write_tap(Tap::Before, &[0.25, 0.75, 1.0, 0.0], 2);
