@@ -292,10 +292,14 @@ impl SettingsPage {
                         .child("Remove"),
                 )
         });
-        let hint = match (self.is_busy, is_empty) {
-            (true, _) => "Working on it. Windows may ask for permission.",
-            (false, true) => "None yet. Turn a device on and it shows up here.",
-            (false, false) => {
+        let hint = match () {
+            () if self.is_busy => "Working on it. Windows may ask for permission.",
+            () if is_empty => "None yet. Turn a device on and it shows up here.",
+            () if is_damaged => {
+                "Windows or another program undid part of it. A repair needs your permission and \
+                 stops the sound for a moment."
+            }
+            () => {
                 "Purrametric is part of the sound of these. Removing it needs your \
                                permission and stops the sound for a moment."
             }
