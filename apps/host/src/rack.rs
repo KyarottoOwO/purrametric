@@ -49,6 +49,8 @@ struct Voice {
     /// Faded out completely.
     is_out: AtomicBool,
     latency_frames: u32,
+    /// How many frames replace everything the plugin holds back for its delay.
+    fill_frames: u32,
     suspect: &'static Suspect,
 }
 
@@ -165,12 +167,14 @@ impl Voice {
         right: &mut [f32],
         before: (&mut [f32], &mut [f32]),
     ) {
-        let is_wanted = self.is_wanted.load(Relaxed);
+        let is_wanted = self.is_wanted.load(Acquire);
         let goal = if is_wanted { 1.0 } else { 0.0 };
         if sound.mix == goal {
             if is_wanted {
                 self.suspect.run(|| sound.audio.process(left, right));
             } else {
+                // It hears nothing while it is out, so what it holds back gets too old to play.
+                sound.frames_to_fill = self.fill_frames;
                 self.is_out.store(true, Release);
             }
             return;
@@ -363,14 +367,14 @@ impl Rack {
         self.fade_out(leaving.iter().chain(&moving));
         self.switch_to(order);
         for voice in &moving {
-            voice.is_out.store(false, Relaxed);
             voice.is_wanted.store(true, Relaxed);
         }
     }
 
     fn fade_out<'a>(&self, voices: impl Iterator<Item = &'a Arc<Voice>> + Clone) {
         for voice in voices.clone() {
-            voice.is_wanted.store(false, Relaxed);
+            voice.is_out.store(false, Relaxed);
+            voice.is_wanted.store(false, Release);
         }
         while !self.shared.is_silent() && !voices.clone().all(|it| it.is_out.load(Acquire)) {
             thread::sleep(Duration::from_millis(1));
@@ -583,15 +587,17 @@ impl Slot {
             0
         };
         loaded.latency_frames = latency_frames;
+        let fill_frames = latency_frames.min(sample_rate);
         loaded.voice = Some(Arc::new(Voice {
             sound: UnsafeCell::new(VoiceSound {
                 audio,
                 mix: 0.0,
-                frames_to_fill: latency_frames.min(sample_rate),
+                frames_to_fill: fill_frames,
             }),
             is_wanted: AtomicBool::new(true),
             is_out: AtomicBool::new(false),
             latency_frames,
+            fill_frames,
             suspect,
         }));
         Ok(())
