@@ -14,7 +14,7 @@ use std::io::Read;
 use std::path::Path;
 
 use chain::filter::MAX_BANDS;
-use chain::{Band, Preset};
+use chain::{Band, Pitch, Preset};
 
 pub use installed::installed_presets;
 
@@ -67,6 +67,7 @@ pub fn read(path: &Path) -> Result<Imported, String> {
         },
         eq: outcome.eq,
         noise: None,
+        pitch: None,
     });
     Ok(Imported {
         presets: presets.collect(),
@@ -92,6 +93,7 @@ fn read_ours(path: &Path, text: &str) -> Result<Imported, String> {
     if let Some(noise) = &mut preset.noise {
         noise.strength = noise.strength.clamp(0.0, 1.0);
     }
+    preset.pitch = preset.pitch.map(Pitch::sanitized);
     let name: String = (preset.name.trim().chars())
         .filter(|c| !c.is_control())
         .take(MAX_NAME_LENGTH)

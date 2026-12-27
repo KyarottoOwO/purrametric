@@ -404,7 +404,7 @@ impl Rack {
                         .child(div().text_size(px(12.0)).text_color(p.muted).child(about)),
                 )
         });
-        let note = "Only the equalizer goes into the file, not your plugins or noise suppression.";
+        let note = "The equalizer and pitch go into the file, not plugins or noise suppression.";
         div()
             .flex()
             .flex_col()

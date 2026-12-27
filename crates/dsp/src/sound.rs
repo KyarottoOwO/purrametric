@@ -9,6 +9,8 @@ pub struct Sound {
     pub noise: Option<f32>,
     pub method: NoiseMethod,
     pub gate: bool,
+    /// Semitones higher. Off when `None`.
+    pub pitch: Option<f32>,
     /// dB.
     pub preamp: f32,
     /// Whether the plugin host takes part.
@@ -38,6 +40,7 @@ impl Sound {
             noise,
             method: NoiseMethod::default(),
             gate,
+            pitch: None,
             preamp,
             plugins,
             bands: kept,
@@ -47,6 +50,11 @@ impl Sound {
 
     pub fn with_method(mut self, method: NoiseMethod) -> Sound {
         self.method = method;
+        self
+    }
+
+    pub fn with_pitch(mut self, semitones: Option<f32>) -> Sound {
+        self.pitch = semitones;
         self
     }
 
@@ -69,6 +77,7 @@ impl Sound {
             if is_eq_on { &chain.eq.bands } else { &[] },
         )
         .with_method(chain.noise.method)
+        .with_pitch(chain.pitch.shift())
     }
 
     pub fn bands(&self) -> &[Band] {

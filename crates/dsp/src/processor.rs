@@ -1,19 +1,20 @@
 use chain::NoiseMethod;
 
 use crate::noise::{Controls, Suppressor};
-use crate::{Equalizer, Ramp, Sound};
+use crate::{Equalizer, PitchShifter, Ramp, Sound};
 
 const FADE_SECONDS: f64 = 0.02;
 /// What a network needs to hear before it tells voice from noise.
 const LISTENING_SECONDS: f64 = 0.05;
 
-/// Noise suppression followed by the EQ, for one stream. Follows changes of the settings without
-/// clicks. The noise suppression costs neither time nor delay while it is off.
+/// Noise suppression, then the pitch, then the EQ, for one stream. Follows changes of the settings
+/// without clicks. The noise suppression and the pitch cost neither time nor delay while off.
 ///
 /// Only [`Processor::new`] allocates.
 pub struct Processor {
     /// One for each method. Only while one takes over from the other do both work.
     stages: [NoiseStage; NoiseMethod::ALL.len()],
+    pitch: PitchShifter,
     eq: Equalizer,
     block_len: usize,
 }
@@ -37,6 +38,7 @@ impl Processor {
         let stage = |method| NoiseStage::new(method, sample_rate, channels, usual_block, sound);
         let mut processor = Processor {
             stages: NoiseMethod::ALL.map(stage),
+            pitch: PitchShifter::new(sample_rate, channels, sound.pitch),
             eq: Equalizer::new(f64::from(sample_rate), channels),
             block_len: usual_block * channels,
         };
@@ -49,6 +51,7 @@ impl Processor {
         for stage in &mut self.stages {
             stage.set(sound);
         }
+        self.pitch.set(sound.pitch);
         self.eq.set(sound.preamp, sound.bands());
     }
 
@@ -56,7 +59,8 @@ impl Processor {
     pub fn latency_frames(&self) -> usize {
         (self.stages.iter().filter(|stage| stage.is_on))
             .map(|stage| stage.suppressor.latency_frames())
-            .sum()
+            .sum::<usize>()
+            + self.pitch.latency_frames()
     }
 
     /// Forgets the sound so far, for when a stream starts again.
@@ -64,6 +68,7 @@ impl Processor {
         for stage in &mut self.stages {
             stage.suppressor.reset();
         }
+        self.pitch.reset();
         self.eq.reset();
     }
 
@@ -73,6 +78,9 @@ impl Processor {
                 if !stage.is_idle() {
                     stage.process(block);
                 }
+            }
+            if !self.pitch.is_idle() {
+                self.pitch.process(block);
             }
             self.eq.process(block);
         }

@@ -13,12 +13,13 @@ Windows, for all your programs at once. Free and open source, written in Rust.
   noise louder. *Clear* keeps voices whole, *Light* needs less of the processor and adds less delay.
 - **Works everywhere.** Your programs keep using the same microphone and speakers. There is nothing
   to choose in Discord, games or your browser.
+- **Pitch** makes a voice up to an octave higher or lower without changing its speed.
 - **Equalizer** with a curve you drag, or plain sliders if you prefer those. Up to 64 bands, and you
   see the sound before and after while you change it.
 - **VST3 and VST2 plugins** run in a program of their own. If one crashes, your sound goes on without
   it, and Windows' audio isn't affected.
-- **Shares presets.** Save your equalizer as a file for friends or for Equalizer APO, and import files
-  from Purrametric, Equalizer APO, Peace, AutoEq and REW.
+- **Shares presets.** Save your equalizer and pitch as a file for friends or for Equalizer APO, and
+  import files from Purrametric, Equalizer APO, Peace, AutoEq and REW.
 - **Virtual microphone**, if you want one: the finished sound can go into a virtual cable such as
   [VB-CABLE](https://vb-audio.com/Cable/) instead.
 - **Stays out of the way.** In the tray it used about 14 MB of memory and no measurable processor
@@ -38,10 +39,11 @@ A click on the icon next to the clock opens a small window with your devices and
   [below](#if-windows-blocks-it).
 - **Some sound can't be changed.** Programs that talk to the device directly (ASIO, or WASAPI in
   exclusive mode) go past every equalizer of this kind.
-- **Plugins and the virtual microphone need Purrametric running.** Noise suppression and the
+- **Plugins and the virtual microphone need Purrametric running.** Noise suppression, pitch and the
   equalizer work without it.
 - **Noise suppression delays the sound**, by about 60 ms with *Clear* and 20 ms with *Light*. If
   you hear crackling on a slow PC, choose *Light*.
+- **Pitch delays the sound** by about 20 ms while it is on.
 - **Plugins add a small delay**, about one block of sound (usually 10 ms) plus their own. Some
   virtual devices need a block or two more.
 - **Coming from Equalizer APO?** Purrametric takes its place on the devices you turn on, so the sound
@@ -71,9 +73,10 @@ every program. If you'd rather keep it on, don't use Purrametric for now.
 ## How it works
 
 Windows lets each audio device have effects, which its audio engine runs itself. Purrametric adds one
-(an *audio processing object*), and it contains the noise suppression and the equalizer. Plugins
-never run in there: a bug in one could silence the whole PC. The effect hands blocks of sound to a
-separate program through shared memory instead, and goes on without it when an answer comes late.
+(an *audio processing object*), and it contains the noise suppression, the pitch and the equalizer.
+Plugins never run in there: a bug in one could silence the whole PC. The effect hands blocks of
+sound to a separate program through shared memory instead, and goes on without it when an answer
+comes late.
 
 The noise suppression is [DPDFNet](https://github.com/ceva-ip/DPDFNet) by Ceva, run by an engine
 of our own, or [RNNoise](https://jmvalin.ca/demo/rnnoise/).

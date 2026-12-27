@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chain::filter::{MAX_FREQ, MAX_GAIN, MAX_Q, MIN_FREQ, MIN_Q};
-use chain::{Band, Chain};
+use chain::{Band, Chain, Pitch};
 use gpui::{prelude::*, *};
 
 use crate::actions;
@@ -63,6 +63,7 @@ enum Menu {
 struct Parts {
     device: Entity<Part<Rack>>,
     noise: Entity<Part<Rack>>,
+    pitch: Entity<Part<Rack>>,
     eq_head: Entity<Part<Rack>>,
     band_row: Entity<Part<Rack>>,
     plugins: Vec<Entity<Part<Rack>>>,
@@ -75,6 +76,7 @@ impl Parts {
         Parts {
             device: Part::new(cx, Rack::device_module),
             noise: Part::new(cx, Rack::noise_module),
+            pitch: Part::new(cx, Rack::pitch_module),
             eq_head: Part::new(cx, Rack::eq_head),
             band_row: Part::new(cx, Rack::band_row),
             plugins: Vec::new(),
@@ -105,6 +107,7 @@ pub struct Rack {
     waves: Entity<Waves>,
     output_meter: Entity<OutputMeter>,
     strength: Entity<Slider>,
+    semitones: Entity<NumberField>,
     freq: Entity<NumberField>,
     gain: Entity<NumberField>,
     q: Entity<NumberField>,
@@ -145,6 +148,12 @@ impl Rack {
         let width = Scale::Ratio { decimals: 2 };
         let q = cx.new(|cx| NumberField::new((MIN_Q, MAX_Q), width, "Q", cx));
         let volume = cx.new(|cx| NumberField::new((-MAX_GAIN, MAX_GAIN), db, "dB", cx).signed());
+        let half_steps = Scale::Even {
+            step: 0.5,
+            decimals: 1,
+        };
+        let most = Pitch::MAX_SEMITONES;
+        let semitones = cx.new(|cx| NumberField::new((-most, most), half_steps, "st", cx).signed());
         let preset_name = cx.new(|cx| TextInput::new("Name", cx));
         let plugin_search = cx.new(|cx| TextInput::new("Search plugins", cx));
         monitor.update(cx, |monitor, cx| monitor.run(window, cx));
@@ -176,6 +185,9 @@ impl Rack {
             ),
             cx.subscribe(&strength, |this: &mut Rack, _, slid: &Slid, cx| {
                 this.edit(cx, |chain| chain.noise.strength = slid.0);
+            }),
+            cx.subscribe(&semitones, |this: &mut Rack, _, entered: &Entered, cx| {
+                this.edit(cx, |chain| chain.pitch.semitones = entered.0);
             }),
             cx.subscribe(&freq, |this: &mut Rack, _, entered: &Entered, cx| {
                 this.edit_band(cx, |band| band.freq = entered.0);
@@ -229,6 +241,7 @@ impl Rack {
             waves,
             output_meter,
             strength,
+            semitones,
             freq,
             gain,
             q,
@@ -263,6 +276,7 @@ impl Rack {
         self.strength.update(cx, |slider, cx| {
             slider.show(chain.noise.strength, is_noise_off, cx);
         });
+        (self.semitones).update(cx, |field, cx| field.show(chain.pitch.semitones, cx));
         if let Some(band) = self.graph.read(cx).selected_band(cx) {
             self.freq.update(cx, |field, cx| field.show(band.freq, cx));
             self.gain.update(cx, |field, cx| field.show(band.gain, cx));
@@ -518,6 +532,7 @@ impl Rack {
             .child(kept(&self.parts.device, DEVICE))
             .children(self.advice_module(&device, &chain, cx))
             .child(self.noise())
+            .child(kept(&self.parts.pitch, equalizer::PITCH))
             .child(self.equalizer(&chain, cx))
             .children(plugins)
             .child(kept(&self.parts.add_plugin, ADD_PLUGIN));

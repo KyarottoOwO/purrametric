@@ -1,4 +1,4 @@
-//! Noise suppression and the equalizer.
+//! Noise suppression, pitch and the equalizer.
 
 use chain::{Band, Chain, FilterKind, MAX_BANDS, NoiseMethod, Side, Slope};
 use gpui::{prelude::*, *};
@@ -11,6 +11,7 @@ use crate::ui::widgets::*;
 use crate::ui::wire::{GUTTER, Wire, wire};
 
 const NOISE: f32 = 106.0;
+pub(super) const PITCH: f32 = 56.0;
 const HEAD: f32 = 44.0;
 const BAND_ROW: f32 = 38.0;
 
@@ -72,6 +73,34 @@ impl Rack {
             is_live: self.is_live(cx),
         };
         self.module("noise module", path, content, cx)
+            .into_any_element()
+    }
+
+    pub(super) fn pitch_module(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let chain = self.studio.read(cx).chain();
+        let content = self
+            .header()
+            .child(self.title("Pitch"))
+            .child(div().text_color(p.faint).child("Adds about 20 ms of delay"))
+            .child(div().flex_1())
+            .child(div().w(px(80.0)).child(self.semitones.clone()))
+            .child(toggle(
+                "pitch on",
+                "Pitch",
+                chain.pitch.enabled,
+                cx,
+                cx.processor(|this, is_on, _, cx| {
+                    this.edit(cx, |chain| chain.pitch.enabled = is_on);
+                }),
+            ));
+        let path = Wire {
+            is_through: chain.pitch.enabled,
+            is_first: false,
+            is_last: false,
+            is_live: self.is_live(cx),
+        };
+        self.module("pitch module", path, content, cx)
             .into_any_element()
     }
 

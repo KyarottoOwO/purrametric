@@ -100,8 +100,8 @@ fn filters(band: &Band) -> Vec<String> {
 mod tests {
     use std::fs;
 
-    use chain::Noise;
     use chain::filter::Response;
+    use chain::{Noise, Pitch};
 
     use super::*;
 
@@ -121,6 +121,10 @@ mod tests {
                 ..Eq::default()
             },
             noise: Some(Noise::default()),
+            pitch: Some(Pitch {
+                enabled: true,
+                semitones: 3.5,
+            }),
         }
     }
 
