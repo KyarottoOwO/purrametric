@@ -222,7 +222,7 @@ begin
   Result := '';
   if not LoadStringFromFile(LogFile, Text) then
     exit;
-  if Length(Text) > OldLength then
+  if Length(Text) >= OldLength then
     Delete(Text, 1, OldLength);
   Lines := StringSplit(Utf8Decode(Text), [#13#10, #10], stExcludeEmpty);
   I := GetArrayLength(Lines);
@@ -416,7 +416,8 @@ var
   Reason: String;
 begin
   Result := '';
-  StartsAppAtEnd := WasStartedByApp or (CheckForMutexes(RunningMutex) and not WizardSilent);
+  // It has ended already when somebody goes back in the wizard and tries again.
+  StartsAppAtEnd := StartsAppAtEnd or WasStartedByApp or (CheckForMutexes(RunningMutex) and not WizardSilent);
   if not EndApp then
     Result := CustomMessage('StillRunning')
   else if not Keep('{#AppExe}') or not Keep('{#HostExe}') then
@@ -456,14 +457,14 @@ var
   Arguments: String;
   Code: Integer;
 begin
-  if Stage = stAudioPartReplaced then begin
-    Problem := CustomMessage('Interrupted');
+  if Stage = stAudioPartReplaced then
     GoBackToOldVersion;
-  end;
   if not StartsAppAtEnd or not FileExists(ExpandConstant('{app}\{#AppExe}')) then
     exit;
   Arguments := '';
   if Stage <> stDone then begin
+    if Problem = '' then
+      Problem := CustomMessage('Interrupted');
     StringChangeEx(Problem, '"', '''', True);
     StringChangeEx(Problem, #13#10, ' ', True);
     // The space keeps a backslash at the end away from the quote.
