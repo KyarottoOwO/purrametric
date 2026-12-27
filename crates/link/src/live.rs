@@ -21,6 +21,8 @@ const _: () = assert!(RING_FRAMES.is_power_of_two() && TAP_FRAMES.is_power_of_tw
 
 /// Late answers in a row after which the plugin host counts as gone.
 const PATIENCE: u32 = 50;
+/// More would be heard as an echo of one's own voice, and wouldn't help a host that is too slow.
+const MOST_BLOCKS_OF_DELAY: u64 = 3;
 
 #[repr(C)]
 struct Layout {
@@ -234,7 +236,10 @@ fn name(scope: Scope, device_key: &str, what: &str) -> String {
 /// gets the answer to the one before, and if that isn't there yet, the sound goes on without the
 /// plugins.
 pub struct PluginSend {
-    /// The longest block, which is how far answers lag behind.
+    longest_block: u64,
+    /// How far answers lag behind. One block to begin with. Some devices, virtual ones above all,
+    /// fetch two blocks at once now and then, which leaves no time to answer the second: then it
+    /// grows.
     delay: u64,
     /// The first frame this host got. Nothing before it has an answer.
     began: Option<u64>,
@@ -256,8 +261,10 @@ enum Source {
 impl PluginSend {
     pub fn new(max_frames: usize, sample_rate: f64) -> PluginSend {
         const FADE_SECONDS: f64 = 0.004;
+        let longest_block = max_frames.min(RING_FRAMES / 4) as u64;
         PluginSend {
-            delay: max_frames.min(RING_FRAMES / 4) as u64,
+            longest_block,
+            delay: longest_block,
             began: None,
             missed: 0,
             came_from: Source::Straight,
@@ -267,14 +274,20 @@ impl PluginSend {
         }
     }
 
+    /// How much later the sound comes out, not counting what the plugins hold back.
+    pub fn delay_frames(&self) -> usize {
+        self.delay as usize
+    }
+
     /// Runs a block through the plugins, in place. Without a host it stays as it is.
     pub fn process(&mut self, live: &Live, wanted: bool, interleaved: &mut [f32], channels: usize) {
         let memory = &*live.memory;
         let used = channels.min(HOST_CHANNELS);
         let frames = (interleaved.len() / channels) as u64;
         let has_host = wanted && memory.host_is_here.load(Acquire) == 1;
-        if !has_host || frames > self.delay {
+        if !has_host || frames > self.longest_block {
             self.began = None;
+            self.delay = self.longest_block;
             self.missed = 0;
             self.finish(Source::Straight, interleaved, channels);
             return;
@@ -291,14 +304,19 @@ impl PluginSend {
         memory.sent.store(sent, Release);
         live.wake.set();
 
-        let start = sent.wrapping_sub(frames + self.delay);
+        let done = memory.done.load(Acquire);
+        let mut start = sent.wrapping_sub(frames + self.delay);
+        let is_answered = |start: u64| done.wrapping_sub(start.wrapping_add(frames)) as i64 >= 0;
+        let most_delay = (MOST_BLOCKS_OF_DELAY * self.longest_block).min(RING_FRAMES as u64 / 2);
+        while !is_answered(start) && self.delay + self.longest_block <= most_delay {
+            self.delay += self.longest_block;
+            start = start.wrapping_sub(self.longest_block);
+        }
         if (start.wrapping_sub(began) as i64) < 0 {
             self.finish(Source::Straight, interleaved, channels);
             return;
         }
-        let end = start.wrapping_add(frames);
-        let is_answered = memory.done.load(Acquire).wrapping_sub(end) as i64 >= 0;
-        let (ring, source) = if is_answered {
+        let (ring, source) = if is_answered(start) {
             self.missed = 0;
             (&memory.from_host, Source::Plugins)
         } else {
@@ -470,6 +488,26 @@ mod tests {
             }
         }
         assert!(live.late_answers() <= 1);
+    }
+
+    #[test]
+    fn a_device_that_fetches_two_blocks_at_once_gets_all_answers() {
+        let live = live("pairs");
+        let mut send = PluginSend::new(FRAMES, 48_000.0);
+        let mut host = PluginReceive::start(&live, 0);
+        for number in 0..60 {
+            let mut sound = vec![0.5; FRAMES * 2];
+            send.process(&live, true, &mut sound, 2);
+            if number % 2 == 1 {
+                answer_all(&mut host, 0.5);
+            }
+            if number > 5 {
+                let worst = sound.iter().map(|s| (s - 0.25).abs()).fold(0.0, f32::max);
+                assert!(worst < 1e-3, "block {number} is off by {worst}");
+            }
+        }
+        assert_eq!(live.late_answers(), 0);
+        assert_eq!(send.delay_frames(), FRAMES * 2);
     }
 
     #[test]

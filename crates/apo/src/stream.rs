@@ -19,7 +19,6 @@ pub struct Stream {
     processor: Processor,
     /// The channels the processor works on when there are more than it can take.
     front: Box<[f32]>,
-    max_frames: usize,
 
     settings: Option<SettingsFile>,
     settings_in_use: Option<u32>,
@@ -51,7 +50,6 @@ impl Stream {
             channels,
             processor: Processor::new(shape.sample_rate, front_channels, ten_ms, &sound),
             front: vec![0.0; front_len].into_boxed_slice(),
-            max_frames,
             settings,
             settings_in_use: None,
             wants_plugins: sound.plugins,
@@ -70,7 +68,7 @@ impl Stream {
         let of_plugins = if self.wants_plugins {
             let place = self.place.as_ref();
             let own = place.map_or(0, |place| place.live.plugin_latency() as usize);
-            self.max_frames + own
+            self.plugins.delay_frames() + own
         } else {
             0
         };
