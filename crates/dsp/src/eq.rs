@@ -92,6 +92,15 @@ impl Equalizer {
         self.list_live();
     }
 
+    /// Skips the rest of all glides, for before the first sound.
+    pub fn settle(&mut self) {
+        self.preamp.settle();
+        for filter in &mut self.filters {
+            filter.settle();
+        }
+        self.list_live();
+    }
+
     /// Glides to doing nothing.
     pub fn bypass(&mut self) {
         self.set(0.0, &[]);
@@ -165,6 +174,13 @@ impl Filter {
             self.target = self.now.neutral();
             self.steps_left = steps;
         }
+    }
+
+    fn settle(&mut self) {
+        self.now = self.target;
+        self.steps_left = 0;
+        self.is_live &= !self.is_leaving;
+        self.is_leaving = false;
     }
 
     /// Moves the coefficients one step. True when the filter has just faded out.

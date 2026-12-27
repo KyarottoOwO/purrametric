@@ -42,6 +42,7 @@ impl Processor {
             eq: Equalizer::new(rate, channels),
         };
         processor.set(sound);
+        processor.eq.settle();
         processor
     }
 
@@ -117,6 +118,8 @@ impl Processor {
 
 #[cfg(test)]
 mod tests {
+    use chain::{Band, FilterKind};
+
     use super::*;
 
     fn sine(frames: usize) -> Vec<f32> {
@@ -133,6 +136,22 @@ mod tests {
         processor.process(&mut output);
         assert_eq!(output, input);
         assert_eq!(processor.latency_frames(), 0);
+    }
+
+    #[test]
+    fn the_first_sound_already_has_the_settings() {
+        let boost = Band::new(FilterKind::LowShelf, 300.0, 9.0, 0.7);
+        let sound = Sound::new(None, false, -9.0, false, &[boost]);
+        let mut fresh = Processor::new(48_000, 1, 480, &sound);
+        let mut settled = Processor::new(48_000, 1, 480, &Sound::default());
+        settled.set(&sound);
+        settled.process(&mut vec![0.0; 4800]);
+
+        let (mut heard, mut expected) = (sine(480), sine(480));
+        fresh.process(&mut heard);
+        settled.process(&mut expected);
+        let off = (heard.iter().zip(&expected)).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-6);
     }
 
     #[test]

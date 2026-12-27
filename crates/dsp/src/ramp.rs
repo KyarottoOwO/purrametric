@@ -26,6 +26,12 @@ impl Ramp {
         }
     }
 
+    /// Jumps to the target.
+    pub fn settle(&mut self) {
+        self.now = self.target;
+        self.frames_left = 0;
+    }
+
     pub fn is_at(&self, value: f32) -> bool {
         self.frames_left == 0 && self.now == value
     }
