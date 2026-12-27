@@ -16,7 +16,8 @@ pub const BARS: usize = 34;
 
 const WINDOW: usize = 4096;
 /// Meters that move thirty times a second look alive, and each time costs drawing the window.
-const FRAME_TIME: Duration = Duration::from_millis(33);
+/// Windows' timers usually tick every 15.6 ms, so this is just below two ticks.
+const FRAME_TIME: Duration = Duration::from_millis(30);
 const BAR_TIME: Duration = Duration::from_millis(45);
 const TRY_AGAIN_AFTER: Duration = Duration::from_millis(500);
 /// With nothing to draw, looking for sound this often is enough.
@@ -211,28 +212,25 @@ impl Monitor {
 
     fn keep_moving(&mut self, mut sight: Sight, window: &mut Window, cx: &mut Context<Self>) {
         let is_still = self.before.is_settled() && self.after.is_settled();
-        if is_still || !sight.can_see(window) {
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(IDLE_CHECK).await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if sight.can_see(window) {
-                        this.step(cx);
-                    } else if this.seen_at.elapsed() > HIDDEN_AFTER {
-                        this.stop();
-                    }
-                    this.keep_moving(sight, window, cx);
-                });
-            })
-            .detach();
-            return;
-        }
-        cx.on_next_frame(window, |this, window, cx| {
-            let refresh = window.refresh_interval(cx).unwrap_or(FRAME_TIME);
-            if this.drawn_at.elapsed() + refresh / 2 >= FRAME_TIME {
-                this.step(cx);
-            }
-            this.keep_moving(sight, window, cx);
-        });
+        // A timer, because asking for the next frame wakes everything up at the full speed of the
+        // screen.
+        let wait = if is_still || !sight.can_see(window) {
+            IDLE_CHECK
+        } else {
+            FRAME_TIME.saturating_sub(self.drawn_at.elapsed())
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if sight.can_see(window) {
+                    this.step(cx);
+                } else if this.seen_at.elapsed() > HIDDEN_AFTER {
+                    this.stop();
+                }
+                this.keep_moving(sight, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn step(&mut self, cx: &mut Context<Self>) {

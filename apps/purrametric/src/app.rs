@@ -140,7 +140,7 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
     if !start.in_tray {
         let _ = events.unbounded_send(AppEvent::ShowWindow);
     }
-    let app = Desk {
+    let mut app = Desk {
         studio,
         library,
         monitor,
@@ -152,6 +152,9 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
         last_place: None,
     };
     cx.spawn(async move |cx| {
+        if start.in_tray {
+            let _ = app.rest(cx).await;
+        }
         app.run(inbox, cx).await;
         cx.update(|cx| cx.quit());
     })
