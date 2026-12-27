@@ -9,10 +9,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chain::PluginFormat;
 use chain::message::{FoundPlugin, ScanReport, read_line};
 use chain::store::{user_folder, write_whole};
@@ -48,32 +50,34 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         Known::load()
     };
+    let still_there: HashSet<PathBuf> = files.iter().cloned().collect();
     let search = Search {
-        old: known,
-        new: Mutex::new((Known::default(), Instant::now())),
+        known: Mutex::new((known, Instant::now())),
     };
+    let has_listener = AtomicBool::new(true);
     let next = Mutex::new(files.into_iter());
     let workers = thread::available_parallelism().map_or(1, |cores| cores.get() / 2);
     thread::scope(|scope| {
         for _ in 0..workers.clamp(1, MOST_AT_ONCE) {
             scope.spawn(|| {
-                loop {
+                while has_listener.load(Relaxed) {
                     let file = next.lock().expect("no worker panics").next();
                     let Some(file) = file else {
                         return;
                     };
                     // Without the window there is nobody to search for.
                     if search.look_at(file).is_err() {
-                        next.lock()
-                            .expect("no worker panics")
-                            .by_ref()
-                            .for_each(drop);
+                        has_listener.store(false, Relaxed);
                     }
                 }
             });
         }
     });
-    search.new.lock().expect("no worker panics").0.save();
+    let (known, _) = &mut *search.known.lock().expect("no worker panics");
+    if has_listener.into_inner() {
+        known.files.retain(|path, _| still_there.contains(path));
+    }
+    known.save();
     Ok(())
 }
 
@@ -170,9 +174,8 @@ impl Known {
 }
 
 struct Search {
-    old: Known,
-    /// Only what is still there, and when it was last saved.
-    new: Mutex<(Known, Instant)>,
+    /// With the time it was last saved.
+    known: Mutex<(Known, Instant)>,
 }
 
 impl Search {
@@ -181,15 +184,22 @@ impl Search {
         let Some(format) = format_of(&path) else {
             return Ok(());
         };
-        let probed = match Stamp::of(&path) {
-            Ok(stamp) => {
-                let known = self.old.files.get(&path).filter(|it| it.stamp == stamp);
-                let probed = known.map_or_else(|| look_into(&path, format), |it| it.probed.clone());
-                self.remember(&path, stamp, probed.clone());
-                probed
-            }
-            // Gone again, or not for us to read.
-            Err(_) => return Ok(()),
+        // Gone again, or not for us to read.
+        let Ok(stamp) = Stamp::of(&path) else {
+            return Ok(());
+        };
+        let probed = match self.recall(&path, stamp) {
+            Some(probed) => probed,
+            None => match look_into(&path, format) {
+                Ok(probed) => {
+                    self.remember(&path, stamp, probed.clone());
+                    probed
+                }
+                // Says nothing about the plugin, so the next search tries again.
+                Err(error) => Probed::Unusable {
+                    reason: format!("It couldn't be read: {error}"),
+                },
+            },
         };
         match probed {
             Probed::Plugins { found } => {
@@ -200,9 +210,14 @@ impl Search {
         }
     }
 
+    fn recall(&self, path: &Path, stamp: Stamp) -> Option<Probed> {
+        let known = self.known.lock().expect("no worker panics");
+        let remembered = known.0.files.get(path)?;
+        (remembered.stamp == stamp).then(|| remembered.probed.clone())
+    }
+
     fn remember(&self, path: &Path, stamp: Stamp, probed: Probed) {
-        let mut new = self.new.lock().expect("no worker panics");
-        let (known, saved_at) = &mut *new;
+        let (known, saved_at) = &mut *self.known.lock().expect("no worker panics");
         (known.files).insert(path.to_owned(), Remembered { stamp, probed });
         if saved_at.elapsed() > SAVE_EVERY {
             known.save();
@@ -211,28 +226,18 @@ impl Search {
     }
 }
 
-fn look_into(path: &Path, format: PluginFormat) -> Probed {
-    match examine(path, format) {
-        Ok(Contents::Plugin) => {}
-        Ok(Contents::NoPlugin) => return Probed::NoPlugin,
-        Ok(Contents::Unusable(reason)) => {
-            return Probed::Unusable {
-                reason: reason.into(),
-            };
-        }
-        Err(error) => {
-            return Probed::Unusable {
-                reason: format!("It couldn't be read: {error}"),
-            };
-        }
+fn look_into(path: &Path, format: PluginFormat) -> io::Result<Probed> {
+    match examine(path, format)? {
+        Contents::Plugin => probe_apart(path),
+        Contents::NoPlugin => Ok(Probed::NoPlugin),
+        Contents::Unusable(reason) => Ok(Probed::Unusable {
+            reason: reason.into(),
+        }),
     }
-    probe_apart(path).unwrap_or_else(|problem| Probed::Unusable {
-        reason: problem.to_string(),
-    })
 }
 
 /// Looks at a file in a process of its own, which ends itself when it takes too long.
-fn probe_apart(path: &Path) -> Result<Probed> {
+fn probe_apart(path: &Path) -> io::Result<Probed> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("probe")
         .arg(path)
@@ -244,13 +249,13 @@ fn probe_apart(path: &Path) -> Result<Probed> {
     let output = child.stdout.take().expect("stdout was asked for");
     let probed = read_line(&mut BufReader::new(output));
     let status = child.wait()?;
-    match probed {
-        Some(probed) => Ok(probed),
-        None if status.code() == Some(TOOK_TOO_LONG as i32) => {
-            bail!("It didn't answer for {} seconds.", PROBE_LIMIT.as_secs())
-        }
-        None => bail!("It crashed when Purrametric looked at it."),
-    }
+    Ok(probed.unwrap_or_else(|| Probed::Unusable {
+        reason: if status.code() == Some(TOOK_TOO_LONG as i32) {
+            format!("It didn't answer for {} seconds.", PROBE_LIMIT.as_secs())
+        } else {
+            "It crashed when Purrametric looked at it.".into()
+        },
+    }))
 }
 
 fn format_of(path: &Path) -> Option<PluginFormat> {
