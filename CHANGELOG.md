@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+**Pitch**
+- **Pitch** is new, between noise suppression and the equalizer. It makes a voice up to an octave
+  higher or lower without changing its speed, and delays the sound by about 20 ms while it is on.
+- Presets and exported files keep the pitch too.
+
+**After an update**
+- Windows may go on with the old version's part of Purrametric, which ignores your changes. The app
+  now tells you when that happens, and **Fix it** restarts Windows' sound so you don't have to
+  restart your PC.
+
+**Know first**
+- You may see that message right after this update. **Fix it** needs your permission and stops all
+  sound for a few seconds. Other apps may have to start their sound again.
+
 ## 0.2.1
 
 - The minimize and maximize buttons work every time, and so does dragging the window by its top. They

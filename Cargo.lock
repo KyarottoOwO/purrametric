@@ -592,7 +592,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chain"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "devices"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chain",
  "link",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "dpdfnet"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "realfft",
 ]
@@ -982,7 +982,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dsp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chain",
  "dpdfnet",
@@ -2267,7 +2267,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "import"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chain",
  "serde_json",
@@ -2533,7 +2533,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "link"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chain",
  "dsp",
@@ -3479,7 +3479,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugins"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chain",
@@ -3616,14 +3616,14 @@ dependencies = [
 
 [[package]]
 name = "program-info"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
 ]
 
 [[package]]
 name = "purrametric"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chain",
@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "purrametric-apo"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dsp",
  "link",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "purrametric-host"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chain",
@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chain",
  "devices",
@@ -4982,7 +4982,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "update"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "minisign-verify",
  "semver",
