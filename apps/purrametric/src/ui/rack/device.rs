@@ -25,6 +25,7 @@ struct Advice {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     SetUp,
+    RestartAudio,
     AcceptNeighbour,
 }
 
@@ -128,6 +129,7 @@ impl Rack {
             let text = match work {
                 SetupWork::Attach => "Setting it up…",
                 SetupWork::Repair => "Repairing it…",
+                SetupWork::RestartAudio => "Restarting Windows' sound…",
             };
             return Some(Advice {
                 text: text.into(),
@@ -160,6 +162,22 @@ impl Rack {
                     action: Some(("Turn on", Action::SetUp)),
                 });
             }
+            State::Attached if studio.other_version_runs => {
+                return Some(Advice {
+                    text: "Your changes aren't heard yet".into(),
+                    more: if studio.has_restarted_audio {
+                        "Windows still runs another version of Purrametric's audio part. Run \
+                         Purrametric's installer again."
+                    } else {
+                        "Windows still runs another version of Purrametric's audio part. Fixing \
+                         it needs your permission and stops all sound for a few seconds."
+                    }
+                    .into(),
+                    is_problem: true,
+                    action: (!studio.has_restarted_audio)
+                        .then_some(("Fix it", Action::RestartAudio)),
+                });
+            }
             State::Attached => {}
         }
         let neighbour = studio.neighbour(&device.id)?;
@@ -187,12 +205,15 @@ impl Rack {
         let device = device.clone();
         let button = advice.action.map(|(name, action)| {
             let look = match action {
-                Action::SetUp => Look::Accent,
+                Action::SetUp | Action::RestartAudio => Look::Accent,
                 Action::AcceptNeighbour => Look::Raised,
             };
             button("advice", look, cx)
                 .on_click(cx.listener(move |this, _, _, cx| match action {
                     Action::SetUp => actions::set_up_device(&this.studio, device.clone(), cx),
+                    Action::RestartAudio => {
+                        actions::restart_audio(&this.studio, device.clone(), cx);
+                    }
                     Action::AcceptNeighbour => this.studio.update(cx, |studio, cx| {
                         studio.accept_neighbour(&device.id, cx);
                     }),

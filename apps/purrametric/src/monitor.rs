@@ -153,6 +153,10 @@ fn decibels(power: f32) -> f32 {
     10.0 * power.max(1e-18).log10()
 }
 
+/// Whether the audio part in Windows' audio engine is of another version, which ignores our settings.
+/// Only said while a stream shows it.
+pub struct OtherVersionRuns(pub bool);
+
 pub struct Monitor {
     source: Option<Source>,
     live: Option<Live>,
@@ -168,6 +172,8 @@ pub struct Monitor {
     listening_since: Instant,
     seen_at: Instant,
 }
+
+impl EventEmitter<OtherVersionRuns> for Monitor {}
 
 impl Monitor {
     pub fn new() -> Monitor {
@@ -235,7 +241,7 @@ impl Monitor {
 
     fn step(&mut self, cx: &mut Context<Self>) {
         self.seen_at = Instant::now();
-        self.connect();
+        self.connect(cx);
         let seconds = self.drawn_at.elapsed().as_secs_f32().min(0.2);
         self.drawn_at = Instant::now();
         let was_settled = self.before.is_settled() && self.after.is_settled();
@@ -287,8 +293,8 @@ impl Monitor {
     }
 
     /// The memory only exists once a stream ran, so this keeps trying.
-    fn connect(&mut self) {
-        let Some(source) = &self.source else {
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone() else {
             return;
         };
         let is_too_early = self
@@ -302,16 +308,24 @@ impl Monitor {
             let key = link::device_key(&source.device);
             self.live = Live::open(source.scope, &key).ok();
             self.position = self.live.as_ref().map_or(0, Live::position);
+            if source.scope == Scope::System {
+                let is_ours = self.live.is_some();
+                if is_ours || Live::is_other_version_there(Scope::System, &key) {
+                    cx.emit(OtherVersionRuns(!is_ours));
+                }
+            }
         }
         let did_stop =
             self.moved_at > self.listening_since && self.moved_at.elapsed() > STUCK_AFTER;
-        if did_stop {
+        let has_ended = self.listen.as_ref().is_some_and(Listen::has_ended)
+            && self.listening_since.elapsed() > STUCK_AFTER;
+        if did_stop || has_ended {
             self.listen = None;
         }
         if self.listen.is_none()
-            && let Some(device) = &source.listen_to
+            && let Some(device) = source.listen_to
         {
-            self.listen = Listen::start(device.clone()).ok();
+            self.listen = Listen::start(device).ok();
             self.listening_since = Instant::now();
         }
     }

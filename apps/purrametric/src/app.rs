@@ -14,7 +14,7 @@ use tray_icon::TrayIcon;
 
 use crate::hosts::Hosts;
 use crate::library::Library;
-use crate::monitor::{Monitor, Source};
+use crate::monitor::{Monitor, OtherVersionRuns, Source};
 #[cfg(not(feature = "demo"))]
 use crate::neighbours;
 use crate::screen::{self, Area};
@@ -43,6 +43,7 @@ pub enum AppEvent {
     TogglePopup(Area),
     ClosePopup,
     DevicesChanged,
+    AudioRestarted,
     HostReport {
         device: String,
         generation: u64,
@@ -125,8 +126,24 @@ pub fn start(start: Start, instance: win::OnlyInstance, cx: &mut App) -> Result<
         }
     })
     .detach();
+    cx.subscribe(&monitor, {
+        let studio = studio.clone();
+        move |_, OtherVersionRuns(runs), cx| {
+            if studio.read(cx).other_version_runs != *runs {
+                studio.update(cx, |studio, cx| {
+                    studio.other_version_runs = *runs;
+                    cx.notify();
+                });
+            }
+        }
+    })
+    .detach();
     #[cfg(feature = "demo")]
     crate::demo::speak();
+    #[cfg(feature = "demo")]
+    studio.update(cx, |studio, _| {
+        studio.other_version_runs = crate::demo::has("outdated");
+    });
     let _ = events.unbounded_send(AppEvent::DevicesChanged);
     #[cfg(feature = "demo")]
     let start = Start {
@@ -227,6 +244,9 @@ impl Desk {
                 let search = cx.background_executor().spawn(async { find_hardware() });
                 let hardware = search.await?;
                 (self.studio).update(cx, |studio, cx| studio.set_hardware(hardware, cx));
+            }
+            AppEvent::AudioRestarted => {
+                self.monitor.update(cx, |monitor, _| monitor.stop());
             }
             AppEvent::HostReport {
                 device,
