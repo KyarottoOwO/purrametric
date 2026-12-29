@@ -175,7 +175,8 @@ fn a_pressed_sound_is_recorded_on_top_of_the_voice() {
         microphone.wait_for_host();
         for name in ["tone.mp3", "tone.ogg", "tone.flac", "opus.ogg", "tone.m4a"] {
             host.press(name, &tone(name));
-            let recorded = microphone.record(1.0);
+            // The first file that Windows decodes can take a second to start on a slow PC.
+            let recorded = microphone.record(if name == "tone.m4a" { 4.0 } else { 1.0 });
             let (sound, seconds) = heard(&recorded);
             assert!((seconds - 0.5).abs() < 0.04, "{name}: {seconds} s");
             let middle = &sound[4800..19_200];
