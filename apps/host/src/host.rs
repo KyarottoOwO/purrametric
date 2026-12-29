@@ -178,7 +178,9 @@ impl Host {
                 self.route(&device, job);
                 self.rack.set_plugins(plugins);
             }
-            Request::PressSound { sound, path } => self.board.press(&sound, &path),
+            Request::PressSound { sound, path } => {
+                self.board.press(&sound, &path, sounds::Clip::default());
+            }
             Request::StopSounds => self.board.stop_all(),
             Request::OpenEditor { plugin } => self.rack.open_editor(&plugin),
             Request::CloseEditor { plugin } => self.rack.close_editor(&plugin),

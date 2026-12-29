@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,28 @@ use crate::file::SoundFile;
 pub(crate) const MOST_AT_ONCE: usize = 8;
 /// How often to look whether there is room for more. The rings last many times longer.
 const PAUSE: Duration = Duration::from_millis(30);
+/// Cutting a sound anywhere else than at silence clicks without a fade.
+const EDGE_FADE_SECONDS: f64 = 0.005;
+
+/// The part of a file to play, and how loud.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub start_seconds: f64,
+    /// To the end of the file when `None`.
+    pub end_seconds: Option<f64>,
+    /// What the sound is multiplied with.
+    pub gain: f32,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip {
+            start_seconds: 0.0,
+            end_seconds: None,
+            gain: 1.0,
+        }
+    }
+}
 
 /// What happens to a sound, by the name it was started with. The same one can start again before
 /// its last end was told, so count them.
@@ -32,6 +54,8 @@ type Tell = Arc<dyn Fn(News) + Send + Sync>;
 struct Playing {
     id: String,
     stop: Arc<AtomicBool>,
+    /// The bits of an `f32`.
+    gain: Arc<AtomicU32>,
     thread: JoinHandle<()>,
 }
 
@@ -52,7 +76,7 @@ impl Player {
     }
 
     /// What a button does: starts a sound, or stops it if it plays.
-    pub fn press(&mut self, id: &str, path: &Path, feeds: &[Arc<Feed>]) {
+    pub fn press(&mut self, id: &str, path: &Path, clip: Clip, feeds: &[Arc<Feed>]) {
         self.playing.retain(|sound| !sound.thread.is_finished());
         if let Some(at) = self.playing.iter().position(|sound| sound.id == id) {
             self.stop(at);
@@ -61,7 +85,14 @@ impl Player {
         if self.playing.len() >= MOST_AT_ONCE {
             self.stop(0);
         }
-        self.start(id, path.to_owned(), feeds.to_vec());
+        self.start(id, path.to_owned(), clip, feeds.to_vec());
+    }
+
+    /// Changes how loud a sound is, also while it plays.
+    pub fn set_gain(&mut self, id: &str, gain: f32) {
+        for sound in self.playing.iter().filter(|sound| sound.id == id) {
+            sound.gain.store(gain.to_bits(), Relaxed);
+        }
     }
 
     pub fn stop_all(&mut self) {
@@ -76,9 +107,11 @@ impl Player {
         sound.thread.thread().unpark();
     }
 
-    fn start(&mut self, id: &str, path: PathBuf, feeds: Vec<Arc<Feed>>) {
+    fn start(&mut self, id: &str, path: PathBuf, clip: Clip, feeds: Vec<Arc<Feed>>) {
         let stop = Arc::new(AtomicBool::new(false));
+        let gain = Arc::new(AtomicU32::new(clip.gain.to_bits()));
         let (tell, stopped, name) = (self.tell.clone(), stop.clone(), id.to_owned());
+        let louder = gain.clone();
         (self.tell)(News::Started(id.to_owned()));
         let thread = thread::Builder::new()
             .name("sound file".into())
@@ -88,7 +121,7 @@ impl Player {
                     tell: &*tell,
                     id: &name,
                 };
-                if let Err(reason) = play(&path, feeds, &stopped) {
+                if let Err(reason) = play(&path, clip, &louder, feeds, &stopped) {
                     tell(News::Failed(name.clone(), reason));
                 }
             });
@@ -96,6 +129,7 @@ impl Player {
             Ok(thread) => self.playing.push(Playing {
                 id: id.to_owned(),
                 stop,
+                gain,
                 thread,
             }),
             Err(error) => {
@@ -123,15 +157,27 @@ impl Drop for TellEnd<'_> {
     }
 }
 
-fn play(path: &Path, feeds: Vec<Arc<Feed>>, stop: &AtomicBool) -> Result<(), String> {
+fn play(
+    path: &Path,
+    clip: Clip,
+    gain: &AtomicU32,
+    feeds: Vec<Arc<Feed>>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let mut file = SoundFile::open(path)?;
     let rate = file.sample_rate();
     let mut ways: Vec<Way> = feeds.into_iter().map(|feed| Way::new(feed, rate)).collect();
+    let mut cutter = Cutter::new(clip, rate);
     let mut frames = Vec::new();
     let mut has_sound = false;
     let mut heard_until = Instant::now();
     while file.read(&mut frames) {
         has_sound = true;
+        match cutter.cut(&mut frames, f32::from_bits(gain.load(Relaxed))) {
+            Cut::Before => continue,
+            Cut::After => break,
+            Cut::Inside => {}
+        }
         for way in &mut ways {
             way.prepare(&frames);
         }
@@ -174,6 +220,70 @@ fn play(path: &Path, feeds: Vec<Arc<Feed>>, stop: &AtomicBool) -> Result<(), Str
         ways.iter_mut().for_each(|way| way.ticket = None);
     }
     Ok(())
+}
+
+enum Cut {
+    /// Nothing is left of the frames, and the clip is still to come.
+    Before,
+    Inside,
+    After,
+}
+
+/// Keeps what is inside of a clip, with fades at its edges, and makes it as loud as asked.
+struct Cutter {
+    /// In frames of the file.
+    start: u64,
+    end: Option<u64>,
+    fade: u64,
+    /// Frames of the file read so far.
+    at: u64,
+    gain: f32,
+}
+
+impl Cutter {
+    fn new(clip: Clip, rate: u32) -> Cutter {
+        let frames = |seconds: f64| (seconds.max(0.0) * f64::from(rate)).round() as u64;
+        let start = frames(clip.start_seconds);
+        Cutter {
+            start,
+            end: clip.end_seconds.map(frames).map(|end| end.max(start)),
+            fade: frames(EDGE_FADE_SECONDS).max(1),
+            at: 0,
+            gain: clip.gain,
+        }
+    }
+
+    fn cut(&mut self, frames: &mut Vec<[f32; 2]>, gain: f32) -> Cut {
+        let first = self.at;
+        self.at += frames.len() as u64;
+        if self.end.is_some_and(|end| first >= end) {
+            return Cut::After;
+        }
+        if self.at <= self.start {
+            return Cut::Before;
+        }
+        if let Some(end) = self.end {
+            frames.truncate((end - first).min(frames.len() as u64) as usize);
+        }
+        let skipped = self.start.saturating_sub(first) as usize;
+        frames.drain(..skipped);
+        let first = first + skipped as u64;
+        // A new gain comes in over the frames, or it would click.
+        let (from, step) = (self.gain, (gain - self.gain) / frames.len().max(1) as f32);
+        for (index, frame) in frames.iter_mut().enumerate() {
+            let at = first + index as u64;
+            let mut level = from + step * index as f32;
+            if self.start > 0 {
+                level *= ((at - self.start) as f32 / self.fade as f32).min(1.0);
+            }
+            if let Some(end) = self.end {
+                level *= ((end - at) as f32 / self.fade as f32).min(1.0);
+            }
+            *frame = frame.map(|sample| sample * level);
+        }
+        self.gain = gain;
+        Cut::Inside
+    }
 }
 
 fn is_stopped(stop: &AtomicBool) -> bool {

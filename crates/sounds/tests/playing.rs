@@ -5,12 +5,13 @@ use std::cell::Cell;
 use std::f32::consts::TAU;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
-use sounds::{Feed, Mixer, News, Player, SoundFile, is_supported};
+use sounds::{Clip, Feed, Mixer, News, Peaks, Player, SoundFile, is_supported};
 
 struct CountingAllocator;
 thread_local!(static ALLOCATIONS: Cell<u64> = const { Cell::new(0) });
@@ -244,7 +245,7 @@ fn files_that_cannot_be_played_say_why() {
         let path = folder.join(format!("purrametric-{id}-{name}"));
         fs::write(&path, bytes).unwrap();
         let (mut player, news) = player();
-        player.press(name, &path, &[]);
+        player.press(name, &path, Clip::default(), &[]);
         let next = || news.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(next(), News::Started(name.into()));
         let mut last = next();
@@ -270,7 +271,7 @@ fn a_sound_is_heard_whole_at_every_rate() {
         let feed = Arc::new(Feed::new(RATE));
         let mut listener = Listener::new(&feed, rate);
         let (mut player, news) = player();
-        player.press("it", &made.0, std::slice::from_ref(&feed));
+        player.press("it", &made.0, Clip::default(), std::slice::from_ref(&feed));
         let [left, right] = listener.hear(1.5);
         assert_eq!(left, right);
         let start = left.iter().position(|it| it.abs() > 0.01).unwrap();
@@ -296,6 +297,77 @@ fn a_sound_is_heard_whole_at_every_rate() {
 }
 
 #[test]
+fn peaks_show_how_loud_a_file_is_along_its_length() {
+    let made = Made::new("peaks.wav", spec(RATE, 2), 3 * RATE as usize, |at| {
+        if at % 2 == 0 {
+            0.1
+        } else {
+            -0.1 * (1 + at / RATE as usize) as f32
+        }
+    });
+    let peaks = Peaks::read(&made.0, &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(peaks.seconds, 3.0);
+    assert_eq!(peaks.levels.len(), 300);
+    assert_eq!(peaks.loudest(0.0, 0.99), 0.1);
+    assert_eq!(peaks.loudest(1.0, 1.99), 0.2);
+    assert_eq!(peaks.loudest(2.5, 10.0), 0.3);
+    assert_eq!(peaks.loudest(5.0, 10.0), 0.0);
+    assert!(
+        Peaks::read(&made.0, &AtomicBool::new(true))
+            .unwrap()
+            .is_none()
+    );
+    assert!(Peaks::read(&file("nothing.wav"), &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn a_clip_plays_only_its_part() {
+    // A step up each second, so what is heard tells where in the file it is.
+    let made = Made::new("steps.wav", spec(RATE, 2), 3 * RATE as usize, |at| {
+        0.1 * (1 + at / RATE as usize) as f32
+    });
+    let feed = Arc::new(Feed::new(RATE));
+    let mut listener = Listener::new(&feed, RATE);
+    let (mut player, news) = player();
+    let clip = Clip {
+        start_seconds: 1.0,
+        end_seconds: Some(2.0),
+        gain: 2.0,
+    };
+    player.press("it", &made.0, clip, std::slice::from_ref(&feed));
+    let [left, _] = listener.hear(1.5);
+    let heard: Vec<_> = left.iter().filter(|it| **it > 0.001).collect();
+    let seconds = heard.len() as f32 / RATE as f32;
+    assert!((seconds - 1.0).abs() < 0.005, "{seconds} s");
+    let middle = heard[heard.len() / 2];
+    assert!(
+        (middle - 0.4).abs() < 1e-4,
+        "the second step, twice as loud: {middle}"
+    );
+    assert!(*heard[0] < 0.01, "fades in");
+    assert!(**heard.last().unwrap() < 0.01, "fades out");
+    let news: Vec<_> = news.try_iter().collect();
+    assert_eq!(news, [News::Started("it".into()), News::Ended("it".into())]);
+}
+
+#[test]
+fn a_sound_gets_quieter_while_it_plays() {
+    let made = Made::level("quieter.wav", 0.5, 3.0);
+    let feed = Arc::new(Feed::new(RATE));
+    let mut listener = Listener::new(&feed, RATE);
+    let (mut player, _news) = player();
+    player.press("it", &made.0, Clip::default(), std::slice::from_ref(&feed));
+    assert_eq!(listener.hear(0.3)[0].last(), Some(&0.5));
+    player.set_gain("it", 0.5);
+    player.set_gain("another", 0.0);
+    // What was decoded before still comes first.
+    listener.hear(1.0);
+    assert_eq!(listener.hear(0.2)[0].last(), Some(&0.25));
+}
+
+#[test]
 fn sounds_play_on_top_of_each_other_and_of_the_voice() {
     let feed = Arc::new(Feed::new(RATE));
     let mut listener = Listener::new(&feed, RATE);
@@ -305,13 +377,13 @@ fn sounds_play_on_top_of_each_other_and_of_the_voice() {
     );
     let (mut player, _news) = player();
     let feeds = [feed.clone()];
-    player.press("a", &a.0, &feeds);
-    player.press("b", &b.0, &feeds);
+    player.press("a", &a.0, Clip::default(), &feeds);
+    player.press("b", &b.0, Clip::default(), &feeds);
     listener.hear(0.2);
     assert_eq!(listener.block(0.5), [[0.875; BLOCK]; 2]);
     assert_eq!(listener.block(0.9), [[1.0; BLOCK]; 2], "never too loud");
 
-    player.press("a", &a.0, &feeds);
+    player.press("a", &a.0, Clip::default(), &feeds);
     let [fading, _] = listener.hear(0.1);
     assert_eq!(fading.last(), Some(&0.125), "pressing it again stops it");
     let steps = fading.windows(2).map(|pair| (pair[1] - pair[0]).abs());
@@ -331,7 +403,7 @@ fn a_microphone_with_one_channel_gets_both_sides() {
     let mut listener = Listener::new(&feed, RATE);
     listener.is_mono = true;
     let (mut player, _news) = player();
-    player.press("tone", &file("tone.flac"), &[feed]);
+    player.press("tone", &file("tone.flac"), Clip::default(), &[feed]);
     listener.hear(0.1);
     let [left, right] = listener.hear(0.2);
     assert_eq!(left, right);
@@ -347,7 +419,12 @@ fn many_sounds_make_room_for_new_ones() {
         let mut listener = Listener::new(&feed, RATE);
         let (mut player, _news) = player();
         for number in 0..40 {
-            player.press(&number.to_string(), &made.0, std::slice::from_ref(&feed));
+            player.press(
+                &number.to_string(),
+                &made.0,
+                Clip::default(),
+                std::slice::from_ref(&feed),
+            );
             listener.hear(0.02);
         }
         let [left, _] = listener.hear(0.3);
@@ -369,7 +446,7 @@ fn a_listener_that_is_gone_holds_nobody_up() {
     let mut listener = Listener::new(&microphone, RATE);
     let mut second = Listener::new(&ears, RATE);
     let (mut player, _news) = player();
-    player.press("it", &made.0, &[microphone, ears.clone()]);
+    player.press("it", &made.0, Clip::default(), &[microphone, ears.clone()]);
     listener.hear(0.1);
     assert_eq!(peak(&second.block(0.0)[0]), 0.5);
     let [left, _] = listener.hear(1.0);
@@ -387,7 +464,7 @@ fn without_a_listener_a_sound_still_ends_in_time() {
     let feed = Arc::new(Feed::new(RATE));
     let (mut player, news) = player();
     let started = Instant::now();
-    player.press("it", &made.0, &[feed]);
+    player.press("it", &made.0, Clip::default(), &[feed]);
     news.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(
         news.recv_timeout(Duration::from_secs(2)),
@@ -404,7 +481,7 @@ fn a_changed_rate_goes_on_at_the_new_one() {
     let feed = Arc::new(Feed::new(RATE));
     let mut listener = Listener::new(&feed, RATE);
     let (mut player, _news) = player();
-    player.press("it", &made.0, &[feed]);
+    player.press("it", &made.0, Clip::default(), &[feed]);
     listener.hear(0.3);
     listener.rate = 16_000;
     listener.hear(0.2);
@@ -417,8 +494,13 @@ fn the_thread_with_the_sound_never_allocates() {
     let feed = Arc::new(Feed::new(RATE));
     let mut listener = Listener::new(&feed, RATE);
     let (mut player, _news) = player();
-    player.press("a", &file("tone.mp3"), std::slice::from_ref(&feed));
-    player.press("b", &file("tone.ogg"), &[feed]);
+    player.press(
+        "a",
+        &file("tone.mp3"),
+        Clip::default(),
+        std::slice::from_ref(&feed),
+    );
+    player.press("b", &file("tone.ogg"), Clip::default(), &[feed]);
     let before = ALLOCATIONS.get();
     let mut loudest = 0.0f32;
     for _ in 0..80 {

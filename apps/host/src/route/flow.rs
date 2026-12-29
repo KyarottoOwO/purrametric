@@ -432,7 +432,7 @@ mod tests {
                 Effects::new(&device, plugins.clone(), board.audio(), is_mono).unwrap();
             let mut block = [0.0; USUAL_BLOCK * CHANNELS];
             effects.process(&mut block, is_mono);
-            board.press("tone", file.as_ref());
+            board.press("tone", file.as_ref(), sounds::Clip::default());
             let mut loudest = [0.0f32; CHANNELS];
             for _ in 0..80 {
                 block.fill(0.0);

@@ -4505,11 +4505,13 @@ dependencies = [
 name = "sounds"
 version = "0.3.0"
 dependencies = [
+ "chain",
  "claxon",
  "devices",
  "dsp",
  "hound",
  "lewton",
+ "link",
  "nanomp3",
  "opus-pure",
  "windows 0.62.2",

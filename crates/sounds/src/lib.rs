@@ -6,9 +6,13 @@
 
 mod feed;
 mod file;
+mod peaks;
 mod player;
+mod speakers;
 mod windows_file;
 
 pub use feed::{Feed, Mixer};
 pub use file::{EXTENSIONS, SoundFile, is_supported};
-pub use player::{News, Player};
+pub use peaks::Peaks;
+pub use player::{Clip, News, Player};
+pub use speakers::Speakers;

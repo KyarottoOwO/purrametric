@@ -4,12 +4,8 @@ use std::io;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use devices::AudioPriority;
 use link::{Event, Live, LiveShape, PluginReceive, Scope, Wait, device_key};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
-};
-use windows::core::w;
 
 use crate::board::BoardAudio;
 use crate::rack::{MAX_BLOCK, RackAudio};
@@ -131,24 +127,4 @@ fn answer(
 /// The rate comes from shared memory, where anything could be.
 fn is_sane(sample_rate: u32) -> bool {
     (8_000..=768_000).contains(&sample_rate)
-}
-
-/// Windows lets this thread go first, as it does for everything that must keep up with sound.
-pub struct AudioPriority(Option<HANDLE>);
-
-impl AudioPriority {
-    pub fn take() -> AudioPriority {
-        let mut task = 0;
-        // SAFETY: a constant name, and a place for the number.
-        AudioPriority(unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok())
-    }
-}
-
-impl Drop for AudioPriority {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0 {
-            // SAFETY: the handle is from this thread.
-            let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
-        }
-    }
 }
