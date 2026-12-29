@@ -34,6 +34,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 480;
+/// After a slightly longer one a listener counts as gone, and what waits for it is dropped.
+const LONG_PAUSE: Duration = Duration::from_millis(100);
 
 fn file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -103,6 +105,9 @@ struct Listener {
     mixer: Mixer,
     rate: u32,
     is_mono: bool,
+    last_block: Instant,
+    /// Between two blocks. A busy PC stops everything now and then.
+    longest_pause: Duration,
 }
 
 impl Listener {
@@ -111,12 +116,16 @@ impl Listener {
             mixer: Mixer::new(feed.clone()),
             rate,
             is_mono: false,
+            last_block: Instant::now(),
+            longest_pause: Duration::ZERO,
         };
         listener.block(0.0);
         listener
     }
 
     fn block(&mut self, under: f32) -> [[f32; BLOCK]; 2] {
+        self.longest_pause = self.longest_pause.max(self.last_block.elapsed());
+        self.last_block = Instant::now();
         let (mut left, mut right) = ([under; BLOCK], [under; BLOCK]);
         (self.mixer).mix(&mut left, &mut right, self.rate, self.is_mono);
         [left, right]
@@ -332,16 +341,25 @@ fn a_microphone_with_one_channel_gets_both_sides() {
 #[test]
 fn many_sounds_make_room_for_new_ones() {
     let made = Made::level("many.wav", 0.01, 5.0);
-    let feed = Arc::new(Feed::new(RATE));
-    let mut listener = Listener::new(&feed, RATE);
-    let (mut player, _news) = player();
-    for number in 0..40 {
-        player.press(&number.to_string(), &made.0, std::slice::from_ref(&feed));
-        listener.hear(0.02);
+    let (mut level, mut pause) = (0.0, Duration::ZERO);
+    for _ in 0..5 {
+        let feed = Arc::new(Feed::new(RATE));
+        let mut listener = Listener::new(&feed, RATE);
+        let (mut player, _news) = player();
+        for number in 0..40 {
+            player.press(&number.to_string(), &made.0, std::slice::from_ref(&feed));
+            listener.hear(0.02);
+        }
+        let [left, _] = listener.hear(0.3);
+        (level, pause) = (left[left.len() - 1], listener.longest_pause);
+        if pause < LONG_PAUSE {
+            break;
+        }
     }
-    let [left, _] = listener.hear(0.3);
-    let level = left.last().unwrap();
-    assert!((level - 0.08).abs() < 1e-4, "eight at once, but {level}");
+    assert!(
+        (level - 0.08).abs() < 1e-4,
+        "eight at once, but {level}, with a pause of {pause:?}"
+    );
 }
 
 #[test]

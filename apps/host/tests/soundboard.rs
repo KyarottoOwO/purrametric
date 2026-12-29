@@ -14,6 +14,8 @@ use link::{Live, LiveShape, PluginSend, Scope};
 
 const RATE: u32 = 48_000;
 const FRAMES: usize = 480;
+/// After a slightly longer one the host takes the microphone for gone and drops what waits for it.
+const LONG_PAUSE: Duration = Duration::from_millis(100);
 /// What the microphone brings all the time.
 const VOICE: f32 = 0.125;
 
@@ -94,6 +96,8 @@ struct Microphone {
     send: PluginSend,
     channels: usize,
     next: Instant,
+    /// Between two blocks of the last recording. A busy PC stops everything now and then.
+    longest_pause: Duration,
 }
 
 impl Microphone {
@@ -109,13 +113,18 @@ impl Microphone {
             send: PluginSend::new(FRAMES, f64::from(RATE)),
             channels,
             next: Instant::now(),
+            longest_pause: Duration::ZERO,
         }
     }
 
     /// The first channel of what programs record during this time.
     fn record(&mut self, seconds: f32) -> Vec<f32> {
         let mut recorded = Vec::new();
+        self.longest_pause = Duration::ZERO;
+        let mut last = Instant::now();
         for _ in 0..(seconds * 100.0) as usize {
+            self.longest_pause = self.longest_pause.max(last.elapsed());
+            last = Instant::now();
             let mut sound = vec![VOICE; FRAMES * self.channels];
             (self.send).process(&self.live, true, &mut sound, self.channels);
             recorded.extend(sound.chunks_exact(self.channels).map(|frame| frame[0]));
@@ -174,24 +183,35 @@ fn a_pressed_sound_is_recorded_on_top_of_the_voice() {
         let mut microphone = Microphone::start(&host, channels);
         microphone.wait_for_host();
         for name in ["tone.mp3", "tone.ogg", "tone.flac", "opus.ogg", "tone.m4a"] {
-            host.press(name, &tone(name));
             // The first file that Windows decodes can take a second to start on a slow PC.
-            let recorded = microphone.record(if name == "tone.m4a" { 4.0 } else { 1.0 });
+            let time = if name == "tone.m4a" { 4.0 } else { 1.0 };
+            let mut recorded = Vec::new();
+            for _ in 0..5 {
+                host.press(name, &tone(name));
+                recorded = microphone.record(time);
+                let sound = String::from(name);
+                assert_eq!(
+                    host.next(),
+                    Report::SoundStarted {
+                        sound: sound.clone()
+                    }
+                );
+                assert_eq!(host.next(), Report::SoundEnded { sound });
+                if microphone.longest_pause < LONG_PAUSE {
+                    break;
+                }
+            }
             let (sound, seconds) = heard(&recorded);
-            assert!((seconds - 0.5).abs() < 0.04, "{name}: {seconds} s");
+            let pause = microphone.longest_pause;
+            assert!(
+                (seconds - 0.5).abs() < 0.04,
+                "{name}: {seconds} s, with a pause of {pause:?}"
+            );
             let middle = &sound[4800..19_200];
             let level = loudness(middle);
             assert!((level - expected).abs() < 0.03, "{name}: {level}");
             let voice = middle.iter().sum::<f32>() / middle.len() as f32;
             assert!((voice - VOICE).abs() < 0.01, "the voice is gone: {voice}");
-            let sound = String::from(name);
-            assert_eq!(
-                host.next(),
-                Report::SoundStarted {
-                    sound: sound.clone()
-                }
-            );
-            assert_eq!(host.next(), Report::SoundEnded { sound });
         }
         host.stop();
     }
