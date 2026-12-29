@@ -14,7 +14,7 @@ pub enum Flow {
 }
 
 /// Everything done to a device's sound, in this order: noise suppression, pitch, EQ, plugins,
-/// output.
+/// soundboard, output.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Chain {
@@ -23,6 +23,7 @@ pub struct Chain {
     pub pitch: Pitch,
     pub eq: Eq,
     pub plugins: Vec<Plugin>,
+    pub soundboard: Soundboard,
     pub route: Route,
 }
 
@@ -162,6 +163,55 @@ pub struct Plugin {
     pub enabled: bool,
 }
 
+/// Sounds to play into a microphone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Soundboard {
+    pub enabled: bool,
+    /// From 0 to 1, evenly spread for the ear. [`Soundboard::gain`] is what to multiply with.
+    pub volume: f32,
+    /// Also plays them on the default output.
+    pub listen: bool,
+    pub sounds: Vec<SoundButton>,
+}
+
+impl Default for Soundboard {
+    fn default() -> Self {
+        Soundboard {
+            enabled: false,
+            volume: Soundboard::USUAL_VOLUME,
+            listen: true,
+            sounds: Vec::new(),
+        }
+    }
+}
+
+impl Soundboard {
+    /// Most sound files are much louder than a voice.
+    pub const USUAL_VOLUME: f32 = 0.7;
+
+    /// Whether there is anything to play.
+    pub fn is_on(&self) -> bool {
+        self.enabled && !self.sounds.is_empty()
+    }
+
+    pub fn gain(&self) -> f32 {
+        if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.0).powi(2)
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundButton {
+    /// Tells two buttons with the same file apart.
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
 /// Where the processed sound goes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -223,6 +273,8 @@ pub struct Settings {
     pub theme: Theme,
     pub check_for_updates: bool,
     pub show_sliders: bool,
+    /// Whether keys play sounds while another program is in front.
+    pub sound_shortcuts: bool,
     /// The id of the device the window last showed.
     pub selected: Option<String>,
     pub plugin_folders: Vec<PathBuf>,
@@ -236,6 +288,7 @@ impl Default for Settings {
             theme: Theme::default(),
             check_for_updates: true,
             show_sliders: false,
+            sound_shortcuts: false,
             selected: None,
             plugin_folders: Vec::new(),
             devices: BTreeMap::new(),

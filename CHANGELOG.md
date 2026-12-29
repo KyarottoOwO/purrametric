@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Soundboard**
+- Microphones have a **Soundboard** now, below the plugins. Add MP3, WAV, OGG or FLAC files, or drop
+  them there, and press one to play it to everybody who hears you. Pressing it again stops it.
+- **Hear sounds** also plays them on your speakers or headphones.
+- **Shortcuts** play the first nine with Ctrl+Shift+1 to 9, also while you're in a game.
+  Ctrl+Shift+0 stops them all.
+- While it is on, the microphone's sound comes about 10 ms later, unless you use plugins, which do
+  the same.
+
 ## 0.3.0
 
 **Pitch**

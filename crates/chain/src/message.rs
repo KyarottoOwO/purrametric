@@ -20,7 +20,16 @@ pub enum Request {
         route: Route,
         /// Also plays the result on the default output, so people can hear themselves.
         monitor: bool,
+        /// Off when `None`.
+        #[serde(default)]
+        soundboard: Option<SoundboardSettings>,
     },
+    /// Starts a sound, or stops it if it plays.
+    PressSound {
+        sound: String,
+        path: PathBuf,
+    },
+    StopSounds,
     OpenEditor {
         plugin: String,
     },
@@ -31,6 +40,14 @@ pub enum Request {
     ReloadState {
         plugin: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundboardSettings {
+    /// What the sounds are multiplied with.
+    pub gain: f32,
+    /// Also plays them on the default output.
+    pub listen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +75,18 @@ pub enum Report {
         plugin: String,
     },
     Routing(Routing),
+    /// A sound that is started again may start before its last end is told, so count them.
+    SoundStarted {
+        sound: String,
+    },
+    SoundEnded {
+        sound: String,
+    },
+    /// Comes before the end of the sound.
+    SoundFailed {
+        sound: String,
+        reason: String,
+    },
 }
 
 /// How the way from a microphone to a virtual one is doing.

@@ -22,6 +22,7 @@ rnnoise = { path = "crates/rnnoise" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 setup = { path = "crates/setup" }
+sounds = { path = "crates/sounds" }
 update = { path = "crates/update" }
 
 # Every feature any part of the workspace or GPUI uses. Compiling this crate takes longer than

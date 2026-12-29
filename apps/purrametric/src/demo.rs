@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use chain::message::FoundPlugin;
 use chain::{
     Band, Chain, DeviceSettings, FilterKind, Flow, Noise, Plugin, PluginFormat, Preset, Settings,
-    Theme, presets,
+    SoundButton, Soundboard, Theme, presets,
 };
 use devices::{Cable, Device, Kind};
 use dsp::Equalizer;
@@ -70,6 +70,11 @@ pub fn plugin_state(plugin: &str) -> &'static PluginState {
         "2" => &PLUGIN_SLOW,
         _ => &PLUGIN_LOADING,
     }
+}
+
+/// One of them does, for pictures.
+pub fn is_sound_playing(sound: &str) -> bool {
+    sound == "sound 2" && !has("silent")
 }
 
 /// Keeps everything away from the settings of a real installation, and starts anew each time.
@@ -295,6 +300,12 @@ pub fn settings() -> Settings {
         class_id: String::new(),
         enabled,
     };
+    let sound = |(number, name): (usize, &str)| SoundButton {
+        id: format!("sound {number}"),
+        name: name.into(),
+        path: PathBuf::from(format!("C:/Sounds/{name}.mp3")),
+    };
+    let sounds = ["Air horn", "Applause", "Cat", "Drum roll", "Sad trombone"];
     let mut chain = Chain {
         enabled: true,
         noise: Noise {
@@ -306,9 +317,17 @@ pub fn settings() -> Settings {
             plugin("1", "Velvet Compressor", true),
             plugin("2", "Warm Tape", has("trouble")),
         ],
+        soundboard: Soundboard {
+            enabled: true,
+            sounds: (1..).zip(sounds).map(sound).collect(),
+            ..Soundboard::default()
+        },
         ..Chain::default()
     };
     if has("crowded") {
+        let name = "The whole intro of that one song everybody knows (extended version)";
+        let more = (6..30).map(|number| sound((number, name)));
+        chain.soundboard.sounds.extend(more);
         let name = "Vintage Broadcast Channel Strip with a Name That Goes On, Mk IV Deluxe";
         chain.plugins.push(plugin("3", name, true));
         chain.plugins.extend((4..12).map(|number| {

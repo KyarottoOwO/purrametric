@@ -3,10 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chain::message::{Report, Request};
-use chain::{Chain, DeviceSettings, Eq, Flow, Plugin, Preset, Settings, Theme, presets, store};
+use chain::{
+    Chain, DeviceSettings, Eq, Flow, Plugin, Preset, Settings, SoundButton, Theme, presets, store,
+};
 use devices::{Cable, Device};
 use dsp::Sound;
 use futures::channel::mpsc::UnboundedSender;
@@ -14,8 +17,10 @@ use gpui::{prelude::*, *};
 use link::SettingsFile;
 use setup::State;
 
+use crate::actions::new_id;
 use crate::app::AppEvent;
 use crate::hosts::{Hosts, PluginState};
+use crate::shortcuts::{self, Shortcuts};
 use crate::theme;
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
@@ -83,6 +88,7 @@ pub struct Studio {
     pub problems: Vec<SharedString>,
     pub remark: Option<Remark>,
     pub hosts: Hosts,
+    shortcuts: Option<Shortcuts>,
     events: UnboundedSender<AppEvent>,
     files: HashMap<String, SettingsFile>,
     undo: Vec<Step>,
@@ -115,6 +121,7 @@ impl Studio {
             problems: Vec::new(),
             remark: None,
             hosts,
+            shortcuts: None,
             events,
             files: HashMap::new(),
             undo: Vec::new(),
@@ -590,6 +597,163 @@ impl Studio {
         });
     }
 
+    // Soundboard
+
+    pub fn is_sound_playing(&self, sound: &str) -> bool {
+        #[cfg(feature = "demo")]
+        return crate::demo::is_sound_playing(sound);
+        #[cfg(not(feature = "demo"))]
+        (self.settings.selected.as_ref())
+            .is_some_and(|device| self.hosts.is_sound_playing(device, sound))
+    }
+
+    /// Makes buttons for files. The first ones also turn the soundboard on.
+    pub fn add_sounds(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let (files, others): (Vec<_>, Vec<_>) =
+            (files.iter()).partition(|file| sounds::is_supported(file));
+        if let Some(other) = others.first() {
+            let shown = other.file_name().unwrap_or_default().to_string_lossy();
+            self.warn(format!(
+                "“{shown}” can't be added. Only MP3, WAV, OGG and FLAC files can be played."
+            ));
+        }
+        let new = files.into_iter().map(|file| SoundButton {
+            id: new_id(),
+            name: (file.file_stem().unwrap_or_default().to_string_lossy()).into_owned(),
+            path: file.clone(),
+        });
+        let new = new.collect::<Vec<_>>();
+        self.edit_once(cx, |chain| {
+            let board = &mut chain.soundboard;
+            board.enabled |= board.sounds.is_empty() && !new.is_empty();
+            board.sounds.extend(new);
+        });
+        cx.notify();
+    }
+
+    pub fn remove_sound(&mut self, id: &str, cx: &mut Context<Self>) {
+        let sounds = self.chain().soundboard.sounds;
+        if let Some(sound) = sounds.iter().find(|sound| sound.id == id) {
+            if self.is_sound_playing(id)
+                && let Some(device) = self.settings.selected.clone()
+            {
+                self.press_on(&device, sound);
+            }
+            self.edit_once(cx, |chain| {
+                chain.soundboard.sounds.retain(|sound| sound.id != id);
+            });
+            self.remark(format!("Removed “{}”.", sound.name), Some(Undo::LastEdit));
+            cx.notify();
+        }
+    }
+
+    /// Moves a sound so it ends up at `to`.
+    pub fn move_sound(&mut self, id: &str, to: usize, cx: &mut Context<Self>) {
+        self.edit_once(cx, |chain| {
+            let sounds = &mut chain.soundboard.sounds;
+            if let Some(from) = sounds.iter().position(|sound| sound.id == id) {
+                let sound = sounds.remove(from);
+                sounds.insert(to.min(sounds.len()), sound);
+            }
+        });
+    }
+
+    /// Plays a sound of the selected device, or stops it if it plays.
+    pub fn press_sound(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(device) = self.settings.selected.clone() else {
+            return;
+        };
+        let board = self.chain().soundboard;
+        if !self.is_on(&device) {
+            self.tell("Turn the microphone on first, at the top.");
+        } else if !board.enabled {
+            self.tell("Turn the soundboard on first.");
+        } else if let Some(sound) = board.sounds.iter().find(|sound| sound.id == id) {
+            self.press_on(&device, sound);
+        }
+        cx.notify();
+    }
+
+    fn press_on(&mut self, device: &str, sound: &SoundButton) {
+        let request = Request::PressSound {
+            sound: sound.id.clone(),
+            path: sound.path.clone(),
+        };
+        self.hosts.send(device, &request);
+    }
+
+    pub fn stop_sounds(&mut self) {
+        if let Some(device) = &self.settings.selected {
+            self.hosts.send(device, &Request::StopSounds);
+        }
+    }
+
+    fn has_sounds_on(&self, device: &str) -> bool {
+        self.is_on(device)
+            && (self.settings.devices.get(device))
+                .is_some_and(|it| it.flow == Flow::Recording && it.chain.soundboard.is_on())
+    }
+
+    /// Plays on the selected microphone. While the window shows something else, on the first one
+    /// that has a soundboard.
+    pub fn shortcut_pressed(&mut self, digit: usize, cx: &mut Context<Self>) {
+        let selected = self.settings.selected.iter();
+        let devices = selected.chain(self.devices.iter().map(|device| &device.id));
+        let Some(device) = devices
+            .into_iter()
+            .find(|id| self.has_sounds_on(id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(index) = digit.checked_sub(1) else {
+            self.hosts.send(&device, &Request::StopSounds);
+            return;
+        };
+        let chain = self.chain_of(&device).cloned().unwrap_or_default();
+        if let Some(sound) = chain.soundboard.sounds.get(index) {
+            self.press_on(&device, sound);
+        }
+        cx.notify();
+    }
+
+    pub fn set_sound_shortcuts(&mut self, is_on: bool, cx: &mut Context<Self>) {
+        self.change_settings(cx, |settings| settings.sound_shortcuts = is_on);
+        self.sync_shortcuts();
+    }
+
+    /// Only takes the keys while there is something to play, so other programs can have them.
+    fn sync_shortcuts(&mut self) {
+        let is_wanted = !cfg!(feature = "demo")
+            && self.settings.sound_shortcuts
+            && (self.devices.iter()).any(|device| self.has_sounds_on(&device.id));
+        if is_wanted == self.shortcuts.is_some() {
+            return;
+        }
+        self.shortcuts = None;
+        if !is_wanted {
+            return;
+        }
+        match Shortcuts::start(self.events.clone()) {
+            Ok(shortcuts) => {
+                if !shortcuts.taken.is_empty() {
+                    let all = shortcuts.taken.len() > shortcuts::SOUNDS;
+                    let taken = if all {
+                        "the shortcuts for sounds".to_owned()
+                    } else {
+                        let digits = shortcuts.taken.iter().map(u32::to_string);
+                        format!("Ctrl+Shift+{}", digits.collect::<Vec<_>>().join(", "))
+                    };
+                    self.warn(format!(
+                        "Another program uses {taken}. Close it, then turn the shortcuts off and on."
+                    ));
+                }
+                self.shortcuts = Some(shortcuts);
+            }
+            Err(error) => self.warn(format!("The shortcuts for sounds don't work: {error}")),
+        }
+    }
+
     pub fn open_editor(&mut self, plugin: &str) {
         if let Some(device) = &self.settings.selected {
             let plugin = plugin.to_owned();
@@ -604,6 +768,12 @@ impl Studio {
         report: Report,
         cx: &mut Context<Self>,
     ) {
+        if let Report::SoundFailed { sound, reason } = &report {
+            let sounds = self.chain_of(device).map(|chain| &chain.soundboard.sounds);
+            let sound = sounds.and_then(|sounds| sounds.iter().find(|it| it.id == *sound));
+            let name = sound.map_or("A sound", |sound| &sound.name);
+            self.warn(format!("“{name}” couldn't be played. {reason}"));
+        }
         self.hosts.reported(device, generation, report);
         cx.notify();
     }
@@ -695,6 +865,7 @@ impl Studio {
         if let Err(error) = self.hosts.sync(wanted) {
             self.warn(format!("The plugin host couldn't start: {error}"));
         }
+        self.sync_shortcuts();
     }
 
     pub fn set_monitoring(&mut self, is_on: bool, cx: &mut Context<Self>) {

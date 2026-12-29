@@ -4,12 +4,13 @@ mod device;
 mod equalizer;
 mod output;
 mod plugins;
+mod soundboard;
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use chain::filter::{MAX_FREQ, MAX_GAIN, MAX_Q, MIN_FREQ, MIN_Q};
-use chain::{Band, Chain, Pitch};
+use chain::{Band, Chain, Pitch, Soundboard};
 use gpui::{prelude::*, *};
 
 use crate::actions;
@@ -56,6 +57,7 @@ enum Menu {
     Band(Point<Pixels>),
     Plugins,
     Plugin(Point<Pixels>, usize),
+    Sound(Point<Pixels>, usize),
     VirtualMic,
 }
 
@@ -68,6 +70,7 @@ struct Parts {
     band_row: Entity<Part<Rack>>,
     plugins: Vec<Entity<Part<Rack>>>,
     add_plugin: Entity<Part<Rack>>,
+    soundboard: Entity<Part<Rack>>,
     output: Entity<Part<Rack>>,
 }
 
@@ -81,6 +84,7 @@ impl Parts {
             band_row: Part::new(cx, Rack::band_row),
             plugins: Vec::new(),
             add_plugin: Part::new(cx, Rack::add_plugin_module),
+            soundboard: Part::new(cx, Rack::soundboard_module),
             output: Part::new(cx, Rack::output_module),
         }
     }
@@ -112,6 +116,7 @@ pub struct Rack {
     gain: Entity<NumberField>,
     q: Entity<NumberField>,
     volume: Entity<NumberField>,
+    sound_volume: Entity<Slider>,
     preset_name: Entity<TextInput>,
     plugin_search: Entity<TextInput>,
     menu: Option<Menu>,
@@ -154,6 +159,8 @@ impl Rack {
         };
         let most = Pitch::MAX_SEMITONES;
         let semitones = cx.new(|cx| NumberField::new((-most, most), half_steps, "st", cx).signed());
+        let usual = Soundboard::USUAL_VOLUME;
+        let sound_volume = cx.new(|_| Slider::new("Volume of the sounds", usual, usual));
         let preset_name = cx.new(|cx| TextInput::new("Name", cx));
         let plugin_search = cx.new(|cx| TextInput::new("Search plugins", cx));
         monitor.update(cx, |monitor, cx| monitor.run(window, cx));
@@ -185,6 +192,9 @@ impl Rack {
             ),
             cx.subscribe(&strength, |this: &mut Rack, _, slid: &Slid, cx| {
                 this.edit(cx, |chain| chain.noise.strength = slid.0);
+            }),
+            cx.subscribe(&sound_volume, |this: &mut Rack, _, slid: &Slid, cx| {
+                this.edit(cx, |chain| chain.soundboard.volume = slid.0);
             }),
             cx.subscribe(&semitones, |this: &mut Rack, _, entered: &Entered, cx| {
                 this.edit(cx, |chain| chain.pitch.semitones = entered.0);
@@ -246,6 +256,7 @@ impl Rack {
             gain,
             q,
             volume,
+            sound_volume,
             preset_name,
             plugin_search,
             menu: None,
@@ -275,6 +286,10 @@ impl Rack {
         let is_noise_off = !(self.is_live(cx) && chain.noise.enabled);
         self.strength.update(cx, |slider, cx| {
             slider.show(chain.noise.strength, is_noise_off, cx);
+        });
+        let is_board_off = !(self.is_live(cx) && chain.soundboard.enabled);
+        self.sound_volume.update(cx, |slider, cx| {
+            slider.show(chain.soundboard.volume, is_board_off, cx);
         });
         (self.semitones).update(cx, |field, cx| field.show(chain.pitch.semitones, cx));
         if let Some(band) = self.graph.read(cx).selected_band(cx) {
@@ -535,7 +550,11 @@ impl Rack {
             .child(kept(&self.parts.pitch, equalizer::PITCH))
             .child(self.equalizer(&chain, cx))
             .children(plugins)
-            .child(kept(&self.parts.add_plugin, ADD_PLUGIN));
+            .child(kept(&self.parts.add_plugin, ADD_PLUGIN))
+            .when(self.has_soundboard(cx), |modules| {
+                let height = soundboard::height(chain.soundboard.sounds.len());
+                modules.child(kept(&self.parts.soundboard, height))
+            });
         let modules = div()
             .id("modules")
             .flex_1()

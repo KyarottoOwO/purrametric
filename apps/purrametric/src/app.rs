@@ -44,6 +44,8 @@ pub enum AppEvent {
     ClosePopup,
     DevicesChanged,
     AudioRestarted,
+    /// The digit of a pressed shortcut for sounds.
+    Shortcut(usize),
     HostReport {
         device: String,
         generation: u64,
@@ -247,6 +249,9 @@ impl Desk {
             }
             AppEvent::AudioRestarted => {
                 self.monitor.update(cx, |monitor, _| monitor.stop());
+            }
+            AppEvent::Shortcut(digit) => {
+                (self.studio).update(cx, |studio, cx| studio.shortcut_pressed(digit, cx));
             }
             AppEvent::HostReport {
                 device,
