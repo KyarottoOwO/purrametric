@@ -6,8 +6,10 @@ use gpui::{prelude::*, *};
 use super::{Menu, Rack};
 use crate::actions;
 use crate::shortcuts;
+use crate::studio::ShortcutFor;
 use crate::theme::palette;
 use crate::ui::pickers::{self, Choice};
+use crate::ui::sound_editor::{self, Done, SoundEditor, shortcut_button};
 use crate::ui::widgets::*;
 use crate::ui::wire::Wire;
 
@@ -17,6 +19,7 @@ const BUTTON: f32 = 32.0;
 const BUTTON_PADDING: f32 = 11.0;
 const GAP: f32 = 6.0;
 const FOOT: f32 = 46.0;
+const MENU_WIDTH: f32 = 230.0;
 
 /// Kept pieces have to know how high they are.
 pub(super) fn height(sounds: usize) -> f32 {
@@ -110,7 +113,12 @@ impl Rack {
             .child(div().h(px(HEAD - 12.0)).child(header))
             .children(rows)
             .when(!is_empty, |content| {
-                content.child(self.soundboard_foot(board.volume, board.listen, cx))
+                content.child(self.soundboard_foot(
+                    board.volume,
+                    board.listen,
+                    &board.stop_shortcut,
+                    cx,
+                ))
             });
         let path = Wire {
             is_through: board.is_on(),
@@ -137,12 +145,11 @@ impl Rack {
         let p = palette(cx);
         let studio = self.studio.read(cx);
         let is_playing = studio.is_sound_playing(&sound.id);
-        let has_key = studio.settings.sound_shortcuts && index < shortcuts::SOUNDS;
         let name = SharedString::from(sound.name.clone());
-        let key = has_key.then(|| format!("Ctrl+Shift+{}", index + 1));
+        let key = (!sound.shortcut.is_empty()).then(|| shortcuts::describe(&sound.shortcut));
         let about = match &key {
-            Some(key) => format!("{name} ({key})"),
-            None => name.to_string(),
+            Some(key) => format!("{name} ({key}). Right-click for more"),
+            None => format!("{name}. Right-click for its volume, part and keys"),
         };
         let symbol = if is_playing { "stop" } else { "play" };
         let color = if is_playing { p.accent } else { p.muted };
@@ -163,6 +170,7 @@ impl Rack {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.show_menu_volume(index, cx);
                     this.open(Menu::Sound(event.position, index), window, cx);
                 }),
             )
@@ -174,21 +182,27 @@ impl Rack {
             }))
             .child(icon(symbol, 13.0, color))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .when(has_key, |button| {
-                button.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.0))
-                        .text_color(p.faint)
-                        .child((index + 1).to_string()),
-                )
-            })
+            .children(key.map(|key| {
+                div()
+                    .flex_shrink(1.0)
+                    .min_w(px(18.0))
+                    .max_w(px(96.0))
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(p.faint)
+                    .child(key)
+            }))
             .into_any_element()
     }
 
-    fn soundboard_foot(&self, volume: f32, listen: bool, cx: &mut Context<Self>) -> Div {
+    fn soundboard_foot(
+        &self,
+        volume: f32,
+        listen: bool,
+        stop_shortcut: &[u16],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = palette(cx);
-        let has_shortcuts = self.studio.read(cx).settings.sound_shortcuts;
         let switch = |text: &'static str, about: &'static str, switch: Stateful<Div>| {
             div()
                 .id(text)
@@ -223,21 +237,20 @@ impl Rack {
                     )
                     .child(div().w(px(36.0)).child(format!("{:.0}%", volume * 100.0))),
             )
-            .child(switch(
-                "Shortcuts",
-                "Ctrl+Shift+1 to 9 play the first nine sounds, also while you're in a game. \
-                 Ctrl+Shift+0 stops them all",
-                toggle(
-                    "sound shortcuts",
-                    "Shortcuts for sounds",
-                    has_shortcuts,
-                    cx,
-                    cx.processor(|this, is_on, _, cx| {
-                        this.studio
-                            .update(cx, |studio, cx| studio.set_sound_shortcuts(is_on, cx));
-                    }),
-                ),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child("Stop all")
+                    .child(shortcut_button(
+                        ShortcutFor::StopAll,
+                        stop_shortcut,
+                        &self.studio,
+                        cx,
+                    )),
+            )
             .child(switch(
                 "Hear sounds",
                 "Also plays the sounds on your speakers or headphones",
@@ -253,7 +266,7 @@ impl Rack {
             ))
     }
 
-    /// The menu of a right-clicked sound.
+    /// The menu of a right-clicked sound, with its volume on top.
     fn sound_menu(
         &self,
         sound: &SoundButton,
@@ -265,30 +278,185 @@ impl Rack {
     ) -> AnyElement {
         #[derive(Clone, Copy)]
         enum Do {
+            Edit,
             MoveTo(usize),
             Remove,
         }
+        let p = palette(cx);
         let id = sound.id.clone();
         let pick = self.pick(cx, move |this, what, window, cx| {
-            this.studio.update(cx, |studio, cx| match what {
-                Do::MoveTo(place) => studio.move_sound(&id, place, cx),
-                Do::Remove => studio.remove_sound(&id, cx),
-            });
             this.close_menu(window, cx);
+            match what {
+                Do::Edit => _ = this.open_sound_editor(&id, None, window, cx),
+                Do::MoveTo(place) => {
+                    (this.studio).update(cx, |studio, cx| studio.move_sound(&id, place, cx));
+                }
+                Do::Remove => this
+                    .studio
+                    .update(cx, |studio, cx| studio.remove_sound(&id, cx)),
+            }
         });
-        let mut options = Vec::new();
+        let mut options = vec![Choice {
+            icon: Some("sliders"),
+            ..Choice::plain(Do::Edit, "Trim, rename, keys…")
+        }];
         if index > 0 {
-            options.push(Choice::plain(Do::MoveTo(index - 1), "Move back"));
+            options.push(Choice {
+                icon: Some("left"),
+                ..Choice::plain(Do::MoveTo(index - 1), "Move back")
+            });
         }
         if index + 1 < count {
-            options.push(Choice::plain(Do::MoveTo(index + 1), "Move forward"));
+            options.push(Choice {
+                icon: Some("right"),
+                ..Choice::plain(Do::MoveTo(index + 1), "Move forward")
+            });
         }
         options.push(Choice {
             icon: Some("trash"),
             ..Choice::plain(Do::Remove, "Remove")
         });
-        let list = pickers::choices(150.0, options, &self.walk, pick, window, cx);
-        self.menu_at(at, list, window, cx)
+        let list = pickers::choices(MENU_WIDTH, options, &self.walk, pick, window, cx);
+        let volume = div()
+            .w(px(MENU_WIDTH))
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(8.0))
+            .border_b_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_color(p.muted).child("Volume"))
+                    .child(
+                        div()
+                            .text_color(p.text)
+                            .child(format!("{:.0}%", sound.volume * 100.0)),
+                    ),
+            )
+            .child(div().h(px(28.0)).child(self.menu_sound_volume.clone()));
+        let content = div().child(volume).child(list);
+        self.menu_at(at, content, window, cx)
+    }
+
+    /// Keeps the slider in the menu in line with the sound it opened for.
+    pub(super) fn menu_volume_slid(&mut self, value: f32, cx: &mut Context<Self>) {
+        let Some(Menu::Sound(_, index)) = self.menu else {
+            return;
+        };
+        let sounds = self.studio.read(cx).chain().soundboard.sounds;
+        if let Some(sound) = sounds.get(index) {
+            let volume = value * SoundButton::MAX_VOLUME;
+            (self.studio).update(cx, |studio, cx| {
+                studio.edit_sound(&sound.id, cx, |sound| sound.volume = volume);
+            });
+        }
+    }
+
+    pub(super) fn show_menu_volume(&mut self, index: usize, cx: &mut Context<Self>) {
+        let sounds = self.studio.read(cx).chain().soundboard.sounds;
+        if let Some(sound) = sounds.get(index) {
+            let value = sound.volume / SoundButton::MAX_VOLUME;
+            (self.menu_sound_volume).update(cx, |slider, cx| slider.show(value, false, cx));
+        }
+    }
+
+    /// Opens the editor for sounds that were just added, one after the other.
+    pub(super) fn edit_new_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self
+            .studio
+            .update(cx, |studio, _| std::mem::take(&mut studio.to_edit));
+        if added.is_empty() {
+            return;
+        }
+        if self.to_edit.is_empty() && self.editor.is_none() {
+            self.added_together = 0;
+        }
+        self.added_together += added.len();
+        self.to_edit.extend(added);
+        if self.editor.is_none() {
+            self.edit_next_sound(window, cx);
+        }
+    }
+
+    fn edit_next_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(id) = self.to_edit.pop_front() {
+            let number = self.added_together - self.to_edit.len();
+            if self.open_sound_editor(&id, Some((number, self.added_together)), window, cx) {
+                return;
+            }
+        }
+    }
+
+    /// False when there is no such sound any more.
+    pub(super) fn open_sound_editor(
+        &mut self,
+        id: &str,
+        place: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(sound) = self.studio.read(cx).sound(id).cloned() else {
+            return false;
+        };
+        self.close_menu(window, cx);
+        let studio = self.studio.clone();
+        let editor = cx.new(|cx| SoundEditor::new(studio, &sound, place, cx));
+        let done = cx.subscribe_in(
+            &editor,
+            window,
+            |this: &mut Rack, editor, _: &Done, window, cx| {
+                if this.editor.as_ref().is_some_and(|(open, _)| open == editor) {
+                    this.close_sound_editor(window, cx);
+                }
+            },
+        );
+        window.focus(&editor.read(cx).focus.clone(), cx);
+        self.editor = Some((editor, done));
+        cx.notify();
+        true
+    }
+
+    fn close_sound_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.studio
+            .update(cx, |studio, cx| studio.cancel_recording(cx));
+        self.editor = None;
+        window.focus(&self.focus, cx);
+        self.edit_next_sound(window, cx);
+        cx.notify();
+    }
+
+    /// The editor over the modules, with the rest darkened.
+    pub(super) fn sound_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (editor, _) = self.editor.as_ref()?;
+        let backdrop = div()
+            .id("sound editor backdrop")
+            .absolute()
+            .inset_0()
+            .overflow_y_scroll()
+            .bg(hsla(0.0, 0.0, 0.0, 0.45))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_sound_editor(window, cx)),
+            )
+            .child(
+                div()
+                    .min_h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(16.0))
+                    .child(
+                        div()
+                            .w(px(sound_editor::WIDTH))
+                            .max_w_full()
+                            .child(editor.clone()),
+                    ),
+            );
+        Some(backdrop.into_any_element())
     }
 
     /// Only a microphone has somebody at the other end.

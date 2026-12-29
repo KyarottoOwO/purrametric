@@ -28,6 +28,18 @@ pub enum Request {
     PressSound {
         sound: String,
         path: PathBuf,
+        #[serde(default)]
+        start_seconds: f64,
+        /// To the end of the file when `None`.
+        #[serde(default)]
+        end_seconds: Option<f64>,
+        /// What it is multiplied with, on top of the soundboard's gain.
+        gain: f32,
+    },
+    /// Also changes a sound that plays.
+    SoundGain {
+        sound: String,
+        gain: f32,
     },
     StopSounds,
     OpenEditor {

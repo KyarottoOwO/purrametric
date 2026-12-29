@@ -6,6 +6,7 @@ mod output;
 mod plugins;
 mod soundboard;
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,6 +28,7 @@ use crate::ui::part::{Part, kept};
 use crate::ui::pickers::Pick;
 use crate::ui::settings::SettingsPage;
 use crate::ui::slider::{Slid, Slider};
+use crate::ui::sound_editor::SoundEditor;
 use crate::ui::text_input::{TextEvent, TextInput};
 use crate::ui::title_bar::{Title, title_bar};
 use crate::ui::widgets::*;
@@ -117,6 +119,12 @@ pub struct Rack {
     q: Entity<NumberField>,
     volume: Entity<NumberField>,
     sound_volume: Entity<Slider>,
+    /// In the menu of a right-clicked sound.
+    menu_sound_volume: Entity<Slider>,
+    editor: Option<(Entity<SoundEditor>, Subscription)>,
+    /// Sounds that were added together and still wait for the editor.
+    to_edit: VecDeque<String>,
+    added_together: usize,
     preset_name: Entity<TextInput>,
     plugin_search: Entity<TextInput>,
     menu: Option<Menu>,
@@ -161,6 +169,8 @@ impl Rack {
         let semitones = cx.new(|cx| NumberField::new((-most, most), half_steps, "st", cx).signed());
         let usual = Soundboard::USUAL_VOLUME;
         let sound_volume = cx.new(|_| Slider::new("Volume of the sounds", usual, usual));
+        let half = 1.0 / chain::SoundButton::MAX_VOLUME;
+        let menu_sound_volume = cx.new(|_| Slider::new("Volume of this sound", half, half));
         let preset_name = cx.new(|cx| TextInput::new("Name", cx));
         let plugin_search = cx.new(|cx| TextInput::new("Search plugins", cx));
         monitor.update(cx, |monitor, cx| monitor.run(window, cx));
@@ -168,15 +178,17 @@ impl Rack {
         let subscriptions = vec![
             // Without a focus, no shortcut works. It is lost when what has it gets removed.
             cx.on_focus_lost(window, |this: &mut Rack, window, cx| {
-                let focus = match this.menu {
-                    Some(_) => &this.walk.panel,
-                    None => &this.focus,
+                let focus = match (&this.menu, &this.editor) {
+                    (Some(_), _) => this.walk.panel.clone(),
+                    (None, Some((editor, _))) => editor.read(cx).focus.clone(),
+                    (None, None) => this.focus.clone(),
                 };
-                window.focus(focus, cx);
+                window.focus(&focus, cx);
             }),
-            cx.observe(&studio, |this: &mut Rack, _, cx| {
+            cx.observe_in(&studio, window, |this: &mut Rack, _, window, cx| {
                 this.forget_remark_later(cx);
                 this.refresh(cx);
+                this.edit_new_sounds(window, cx);
             }),
             cx.observe(&library, |_, _, cx| cx.notify()),
             cx.observe(&Updates::of(cx), |_, _, cx| cx.notify()),
@@ -195,6 +207,9 @@ impl Rack {
             }),
             cx.subscribe(&sound_volume, |this: &mut Rack, _, slid: &Slid, cx| {
                 this.edit(cx, |chain| chain.soundboard.volume = slid.0);
+            }),
+            cx.subscribe(&menu_sound_volume, |this: &mut Rack, _, slid: &Slid, cx| {
+                this.menu_volume_slid(slid.0, cx);
             }),
             cx.subscribe(&semitones, |this: &mut Rack, _, entered: &Entered, cx| {
                 this.edit(cx, |chain| chain.pitch.semitones = entered.0);
@@ -257,6 +272,10 @@ impl Rack {
             q,
             volume,
             sound_volume,
+            menu_sound_volume,
+            editor: None,
+            to_edit: VecDeque::new(),
+            added_together: 0,
             preset_name,
             plugin_search,
             menu: None,
@@ -269,6 +288,7 @@ impl Rack {
             _subscriptions: subscriptions,
         };
         rack.refresh(cx);
+        rack.edit_new_sounds(window, cx);
         rack
     }
 
@@ -589,8 +609,21 @@ impl Render for Rack {
         } else {
             self.modules(cx)
         };
+        let body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(body)
+            .children(self.sound_editor(cx));
+        let is_recording = self.studio.read(cx).recording.is_some();
         div()
             .track_focus(&self.focus)
+            // The keys of a shortcut being recorded are only for the recording.
+            .when(is_recording, |rack| {
+                rack.capture_key_down(|_, _, cx| cx.stop_propagation())
+            })
             .on_key_down(cx.listener(Self::key))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))

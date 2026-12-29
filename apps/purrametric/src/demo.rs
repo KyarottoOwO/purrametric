@@ -6,6 +6,7 @@
 //! - `none`: no devices. `crowded`: a lot of everything, with long names.
 //! - `damaged`, `outdated`, `neighbour`, `trouble`: things that need a word.
 //! - `popup`: opens the popup instead of the window, and keeps it open.
+//! - `editor`: opens the editor of the first sound, as after adding it.
 //! - `quiet`: doesn't take the focus. `watched`: keeps moving behind other windows. `silent`:
 //!   nobody speaks.
 //! - `cream`, `plum`: another theme. `125`, `150`, `200`: scaling in percent.
@@ -69,6 +70,25 @@ pub fn plugin_state(plugin: &str) -> &'static PluginState {
             }),
         "2" => &PLUGIN_SLOW,
         _ => &PLUGIN_LOADING,
+    }
+}
+
+/// A made-up sound for the waveform: a few words, then a long note.
+pub fn peaks() -> sounds::Peaks {
+    let levels = (0..420).map(|step| {
+        let at = step as f32 / 100.0;
+        let words = (at * 9.0).sin().abs() * (at * 2.3).cos().abs();
+        let level = if at < 1.6 {
+            words
+        } else {
+            0.8 * (-(at - 1.6) * 0.9).exp()
+        };
+        level * (0.85 + 0.15 * (step as f32 * 1.7).sin())
+    });
+    sounds::Peaks {
+        levels: levels.collect(),
+        step_seconds: 0.01,
+        seconds: 4.2,
     }
 }
 
@@ -301,9 +321,20 @@ pub fn settings() -> Settings {
         enabled,
     };
     let sound = |(number, name): (usize, &str)| SoundButton {
-        id: format!("sound {number}"),
-        name: name.into(),
-        path: PathBuf::from(format!("C:/Sounds/{name}.mp3")),
+        // A few have their own keys, for pictures.
+        shortcut: match number {
+            1 => vec![0x11, 0x10, 0x31],
+            2 => vec![0x11, 0x12, 0x41, 0x53],
+            _ => Vec::new(),
+        },
+        volume: if number == 3 { 1.4 } else { 1.0 },
+        start_seconds: if number == 1 { 0.62 } else { 0.0 },
+        end_seconds: (number == 1).then_some(3.1),
+        ..SoundButton::new(
+            format!("sound {number}"),
+            name.into(),
+            PathBuf::from(format!("C:/Sounds/{name}.mp3")),
+        )
     };
     let sounds = ["Air horn", "Applause", "Cat", "Drum roll", "Sad trombone"];
     let mut chain = Chain {

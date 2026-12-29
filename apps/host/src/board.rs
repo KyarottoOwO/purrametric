@@ -77,6 +77,11 @@ impl Board {
         self.player.press(sound, path, clip, &feeds);
     }
 
+    /// Also changes it while it plays.
+    pub fn set_sound_gain(&mut self, sound: &str, gain: f32) {
+        self.player.set_gain(sound, gain);
+    }
+
     pub fn stop_all(&mut self) {
         self.player.stop_all();
     }

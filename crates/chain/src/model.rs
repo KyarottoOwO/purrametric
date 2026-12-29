@@ -173,6 +173,8 @@ pub struct Soundboard {
     /// Also plays them on the default output.
     pub listen: bool,
     pub sounds: Vec<SoundButton>,
+    /// Stops all sounds. See [`SoundButton::shortcut`].
+    pub stop_shortcut: Vec<u16>,
 }
 
 impl Default for Soundboard {
@@ -182,6 +184,7 @@ impl Default for Soundboard {
             volume: Soundboard::USUAL_VOLUME,
             listen: true,
             sounds: Vec::new(),
+            stop_shortcut: Vec::new(),
         }
     }
 }
@@ -204,12 +207,56 @@ impl Soundboard {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SoundButton {
     /// Tells two buttons with the same file apart.
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+    /// From 0 to 2, evenly spread for the ear, where 1 leaves the file as it is.
+    #[serde(default = "SoundButton::usual_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub start_seconds: f64,
+    /// To the end of the file when `None`.
+    #[serde(default)]
+    pub end_seconds: Option<f64>,
+    /// Windows' virtual-key codes of the keys that play it when they are held together, also
+    /// while another program is in front. Empty for none.
+    #[serde(default)]
+    pub shortcut: Vec<u16>,
+}
+
+impl SoundButton {
+    pub const MAX_VOLUME: f32 = 2.0;
+
+    pub fn new(id: String, name: String, path: PathBuf) -> SoundButton {
+        SoundButton {
+            id,
+            name,
+            path,
+            volume: SoundButton::usual_volume(),
+            start_seconds: 0.0,
+            end_seconds: None,
+            shortcut: Vec::new(),
+        }
+    }
+
+    fn usual_volume() -> f32 {
+        1.0
+    }
+
+    pub fn gain(&self) -> f32 {
+        if self.volume.is_finite() {
+            self.volume.clamp(0.0, SoundButton::MAX_VOLUME).powi(2)
+        } else {
+            1.0
+        }
+    }
+
+    pub fn is_trimmed(&self) -> bool {
+        self.start_seconds > 0.0 || self.end_seconds.is_some()
+    }
 }
 
 /// Where the processed sound goes.
@@ -273,8 +320,6 @@ pub struct Settings {
     pub theme: Theme,
     pub check_for_updates: bool,
     pub show_sliders: bool,
-    /// Whether keys play sounds while another program is in front.
-    pub sound_shortcuts: bool,
     /// The id of the device the window last showed.
     pub selected: Option<String>,
     pub plugin_folders: Vec<PathBuf>,
@@ -288,7 +333,6 @@ impl Default for Settings {
             theme: Theme::default(),
             check_for_updates: true,
             show_sliders: false,
-            sound_shortcuts: false,
             selected: None,
             plugin_folders: Vec::new(),
             devices: BTreeMap::new(),

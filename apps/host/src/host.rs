@@ -14,6 +14,7 @@ use anyhow::Result;
 use chain::Flow;
 use chain::message::{Report, Request, Routing, SoundboardSettings, read_line};
 use link::{Event, Scope};
+use sounds::Clip;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, TranslateMessage,
@@ -178,9 +179,21 @@ impl Host {
                 self.route(&device, job);
                 self.rack.set_plugins(plugins);
             }
-            Request::PressSound { sound, path } => {
-                self.board.press(&sound, &path, sounds::Clip::default());
+            Request::PressSound {
+                sound,
+                path,
+                start_seconds,
+                end_seconds,
+                gain,
+            } => {
+                let clip = Clip {
+                    start_seconds,
+                    end_seconds,
+                    gain,
+                };
+                self.board.press(&sound, &path, clip);
             }
+            Request::SoundGain { sound, gain } => self.board.set_sound_gain(&sound, gain),
             Request::StopSounds => self.board.stop_all(),
             Request::OpenEditor { plugin } => self.rack.open_editor(&plugin),
             Request::CloseEditor { plugin } => self.rack.close_editor(&plugin),

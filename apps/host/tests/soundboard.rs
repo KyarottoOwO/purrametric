@@ -74,6 +74,9 @@ impl Host {
         self.send(&Request::PressSound {
             sound: sound.into(),
             path: path.to_owned(),
+            start_seconds: 0.0,
+            end_seconds: None,
+            gain: 1.0,
         });
     }
 

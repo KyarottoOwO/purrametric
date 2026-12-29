@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chain::message::{Report, Request};
@@ -20,8 +21,21 @@ use setup::State;
 use crate::actions::new_id;
 use crate::app::AppEvent;
 use crate::hosts::{Hosts, PluginState};
-use crate::shortcuts::{self, Shortcuts};
+use crate::shortcuts::{self, Shortcuts, Watched};
 use crate::theme;
+
+/// What a recorded shortcut is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutFor {
+    Sound(String),
+    StopAll,
+}
+
+pub struct Recording {
+    pub target: ShortcutFor,
+    /// In the order of [`shortcuts::in_order`].
+    pub keys: Vec<u16>,
+}
 
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 /// Changes closer together than this are one step to undo, such as a whole drag.
@@ -89,6 +103,11 @@ pub struct Studio {
     pub remark: Option<Remark>,
     pub hosts: Hosts,
     shortcuts: Option<Shortcuts>,
+    watched_keys: Arc<Mutex<Watched>>,
+    /// A shortcut being recorded, with the keys held so far.
+    pub recording: Option<Recording>,
+    /// Sounds that were just added, for the window to show them for trimming.
+    pub to_edit: Vec<String>,
     events: UnboundedSender<AppEvent>,
     files: HashMap<String, SettingsFile>,
     undo: Vec<Step>,
@@ -122,6 +141,9 @@ impl Studio {
             remark: None,
             hosts,
             shortcuts: None,
+            watched_keys: Arc::default(),
+            recording: None,
+            to_edit: Vec::new(),
             events,
             files: HashMap::new(),
             undo: Vec::new(),
@@ -129,6 +151,10 @@ impl Studio {
             last_edit: None,
             saving: None,
         };
+        #[cfg(feature = "demo")]
+        if crate::demo::has("editor") {
+            studio.to_edit.push("sound 1".into());
+        }
         #[cfg(feature = "demo")]
         {
             studio.problems = (crate::demo::problems().into_iter())
@@ -617,18 +643,52 @@ impl Studio {
                 "“{shown}” can't be added. It doesn't look like a sound or a video."
             ));
         }
-        let new = files.into_iter().map(|file| SoundButton {
-            id: new_id(),
-            name: (file.file_stem().unwrap_or_default().to_string_lossy()).into_owned(),
-            path: file.clone(),
+        let new = files.into_iter().map(|file| {
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            SoundButton::new(new_id(), name.into_owned(), file.clone())
         });
         let new = new.collect::<Vec<_>>();
+        self.to_edit
+            .extend(new.iter().map(|sound| sound.id.clone()));
         self.edit_once(cx, |chain| {
             let board = &mut chain.soundboard;
             board.enabled |= board.sounds.is_empty() && !new.is_empty();
             board.sounds.extend(new);
         });
         cx.notify();
+    }
+
+    /// A sound of the selected device.
+    pub fn sound(&self, id: &str) -> Option<&SoundButton> {
+        let chain = self.chain_of(self.settings.selected.as_deref()?)?;
+        chain.soundboard.sounds.iter().find(|sound| sound.id == id)
+    }
+
+    /// Changes a sound of the selected device. Changes that come quickly one after the other, as
+    /// while dragging, are undone together.
+    pub fn edit_sound(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut SoundButton),
+    ) {
+        let gain_before = self.sound(id).map(|sound| sound.gain());
+        self.edit(cx, |chain| {
+            let sounds = &mut chain.soundboard.sounds;
+            if let Some(sound) = sounds.iter_mut().find(|sound| sound.id == id) {
+                change(sound);
+            }
+        });
+        let gain = self.sound(id).map(|sound| sound.gain());
+        if gain != gain_before
+            && let (Some(gain), Some(device)) = (gain, self.settings.selected.clone())
+        {
+            let request = Request::SoundGain {
+                sound: id.to_owned(),
+                gain,
+            };
+            self.hosts.send(&device, &request);
+        }
     }
 
     pub fn remove_sound(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -678,6 +738,9 @@ impl Studio {
         let request = Request::PressSound {
             sound: sound.id.clone(),
             path: sound.path.clone(),
+            start_seconds: sound.start_seconds,
+            end_seconds: sound.end_seconds,
+            gain: sound.gain(),
         };
         self.hosts.send(device, &request);
     }
@@ -694,39 +757,116 @@ impl Studio {
                 .is_some_and(|it| it.flow == Flow::Recording && it.chain.soundboard.is_on())
     }
 
-    /// Plays on the selected microphone. While the window shows something else, on the first one
-    /// that has a soundboard.
-    pub fn shortcut_pressed(&mut self, digit: usize, cx: &mut Context<Self>) {
-        let selected = self.settings.selected.iter();
-        let devices = selected.chain(self.devices.iter().map(|device| &device.id));
-        let Some(device) = devices
-            .into_iter()
-            .find(|id| self.has_sounds_on(id))
-            .cloned()
-        else {
+    /// Plays every sound with these keys, on every microphone whose soundboard is on.
+    pub fn shortcut_pressed(&mut self, keys: &[u16], cx: &mut Context<Self>) {
+        if self.recording.is_some() {
             return;
-        };
-        let Some(index) = digit.checked_sub(1) else {
-            self.hosts.send(&device, &Request::StopSounds);
-            return;
-        };
-        let chain = self.chain_of(&device).cloned().unwrap_or_default();
-        if let Some(sound) = chain.soundboard.sounds.get(index) {
-            self.press_on(&device, sound);
+        }
+        let devices = (self.devices.iter())
+            .filter(|device| self.has_sounds_on(&device.id))
+            .map(|device| device.id.clone())
+            .collect::<Vec<_>>();
+        for device in devices {
+            let Some(board) = self.chain_of(&device).map(|chain| chain.soundboard.clone()) else {
+                continue;
+            };
+            if board.stop_shortcut == keys {
+                self.hosts.send(&device, &Request::StopSounds);
+            }
+            for sound in board.sounds.iter().filter(|sound| sound.shortcut == keys) {
+                self.press_on(&device, sound);
+            }
         }
         cx.notify();
     }
 
-    pub fn set_sound_shortcuts(&mut self, is_on: bool, cx: &mut Context<Self>) {
-        self.change_settings(cx, |settings| settings.sound_shortcuts = is_on);
+    /// The other sounds of the selected device that have these keys.
+    pub fn sounds_with_shortcut(&self, keys: &[u16], except: &str) -> Vec<String> {
+        let board = self.chain().soundboard;
+        let mut names = (board.sounds.iter())
+            .filter(|sound| sound.id != except && !keys.is_empty() && sound.shortcut == keys)
+            .map(|sound| sound.name.clone())
+            .collect::<Vec<_>>();
+        if !keys.is_empty() && board.stop_shortcut == keys {
+            names.push("Stop all".into());
+        }
+        names
+    }
+
+    /// Listens to the keyboard until all keys are up again. Escape alone stops it.
+    pub fn record_shortcut(&mut self, target: ShortcutFor, cx: &mut Context<Self>) {
+        self.recording = Some(Recording {
+            target,
+            keys: Vec::new(),
+        });
+        self.sync_shortcuts();
+        cx.notify();
+    }
+
+    pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recording.take().is_some() {
+            self.sync_shortcuts();
+            cx.notify();
+        }
+    }
+
+    pub fn keys_held(&mut self, keys: Vec<u16>, cx: &mut Context<Self>) {
+        if let Some(recording) = &mut self.recording {
+            recording.keys = keys;
+            cx.notify();
+        }
+    }
+
+    pub fn keys_released(&mut self, cx: &mut Context<Self>) {
+        // Keys that were down before the recording started, such as the Space that started it,
+        // don't end it.
+        let Some(recording) = self.recording.take_if(|it| !it.keys.is_empty()) else {
+            return;
+        };
+        if !recording.keys.is_empty() && !shortcuts::is_cancel(&recording.keys) {
+            self.set_shortcut(&recording.target, recording.keys, cx);
+        }
+        self.sync_shortcuts();
+        cx.notify();
+    }
+
+    pub fn set_shortcut(&mut self, target: &ShortcutFor, keys: Vec<u16>, cx: &mut Context<Self>) {
+        self.edit_once(cx, |chain| {
+            let board = &mut chain.soundboard;
+            match target {
+                ShortcutFor::StopAll => board.stop_shortcut = keys,
+                ShortcutFor::Sound(id) => {
+                    if let Some(sound) = board.sounds.iter_mut().find(|sound| sound.id == *id) {
+                        sound.shortcut = keys;
+                    }
+                }
+            }
+        });
         self.sync_shortcuts();
     }
 
-    /// Only takes the keys while there is something to play, so other programs can have them.
+    /// Only watches the keyboard while a shortcut can play something, or one is recorded.
     fn sync_shortcuts(&mut self) {
-        let is_wanted = !cfg!(feature = "demo")
-            && self.settings.sound_shortcuts
-            && (self.devices.iter()).any(|device| self.has_sounds_on(&device.id));
+        let mut watched = Watched {
+            shortcuts: Vec::new(),
+            is_recording: self.recording.is_some(),
+        };
+        let on = (self.devices.iter()).filter(|device| self.has_sounds_on(&device.id));
+        for device in on {
+            let Some(board) = self.chain_of(&device.id).map(|chain| &chain.soundboard) else {
+                continue;
+            };
+            let keys = (board.sounds.iter()).map(|sound| &sound.shortcut);
+            let keys = keys.chain([&board.stop_shortcut]);
+            watched
+                .shortcuts
+                .extend(keys.filter(|keys| !keys.is_empty()).cloned());
+        }
+        let is_wanted =
+            watched.is_recording || !cfg!(feature = "demo") && !watched.shortcuts.is_empty();
+        if let Ok(mut shared) = self.watched_keys.lock() {
+            *shared = watched;
+        }
         if is_wanted == self.shortcuts.is_some() {
             return;
         }
@@ -734,22 +874,8 @@ impl Studio {
         if !is_wanted {
             return;
         }
-        match Shortcuts::start(self.events.clone()) {
-            Ok(shortcuts) => {
-                if !shortcuts.taken.is_empty() {
-                    let all = shortcuts.taken.len() > shortcuts::SOUNDS;
-                    let taken = if all {
-                        "the shortcuts for sounds".to_owned()
-                    } else {
-                        let digits = shortcuts.taken.iter().map(u32::to_string);
-                        format!("Ctrl+Shift+{}", digits.collect::<Vec<_>>().join(", "))
-                    };
-                    self.warn(format!(
-                        "Another program uses {taken}. Close it, then turn the shortcuts off and on."
-                    ));
-                }
-                self.shortcuts = Some(shortcuts);
-            }
+        match Shortcuts::start(self.events.clone(), self.watched_keys.clone()) {
+            Ok(shortcuts) => self.shortcuts = Some(shortcuts),
             Err(error) => self.warn(format!("The shortcuts for sounds don't work: {error}")),
         }
     }
