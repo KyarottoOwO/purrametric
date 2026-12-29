@@ -18,8 +18,9 @@ Windows, for all your programs at once. Free and open source, written in Rust.
   see the sound before and after while you change it.
 - **VST3 and VST2 plugins** run in a program of their own. If one crashes, your sound goes on without
   it, and Windows' audio isn't affected.
-- **Soundboard** for microphones: add MP3, WAV, OGG or FLAC files and play them to everybody who hears
-  you, with buttons or with keys that also work while you're in a game.
+- **Soundboard** for microphones: add MP3, M4A, WAV, OGG, FLAC and other files, or videos, and play
+  their sound to everybody who hears you, with buttons or with keys that also work while you're in a
+  game.
 - **Shares presets.** Save your equalizer and pitch as a file for friends or for Equalizer APO, and
   import files from Purrametric, Equalizer APO, Peace, AutoEq and REW.
 - **Virtual microphone**, if you want one: the finished sound can go into a virtual cable such as

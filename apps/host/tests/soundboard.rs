@@ -173,7 +173,7 @@ fn a_pressed_sound_is_recorded_on_top_of_the_voice() {
         host.run(Some(1.0));
         let mut microphone = Microphone::start(&host, channels);
         microphone.wait_for_host();
-        for name in ["tone.mp3", "tone.ogg", "tone.flac"] {
+        for name in ["tone.mp3", "tone.ogg", "tone.flac", "opus.ogg", "tone.m4a"] {
             host.press(name, &tone(name));
             let recorded = microphone.record(1.0);
             let (sound, seconds) = heard(&recorded);

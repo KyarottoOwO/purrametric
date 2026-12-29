@@ -4,16 +4,26 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// What files that can be played end with.
-pub const EXTENSIONS: [&str; 4] = ["mp3", "wav", "ogg", "flac"];
+use opus_pure::{MAX_PACKET_SAMPLES, OggOpusReader, OggPacket, OpusDecoder, Trim};
 
-const UNKNOWN: &str = "Only MP3, WAV, OGG and FLAC files can be played.";
-const OPUS: &str = "This OGG file has Opus sound inside, which can't be played. Convert it to MP3.";
-const DAMAGED: &str = "The file is damaged, or of an unusual kind.";
+use crate::windows_file::WindowsFile;
+
+/// What files that can be played end with. Windows decodes those of the second line, and of videos
+/// only the sound is played.
+pub const EXTENSIONS: [&str; 24] = [
+    "mp3", "wav", "ogg", "oga", "opus", "flac", //
+    "m4a", "m4b", "aac", "adts", "wma", "ac3", "mp2", "amr", "mka", "mp4", "m4v", "mov", "3gp",
+    "wmv", "asf", "avi", "mkv", "webm",
+];
+
+const UNPLAYABLE: &str =
+    "The file is damaged, has no sound, or is of an unusual kind. Converting it to MP3 may help.";
 const EMPTY: &str = "There is no sound in this file.";
 
 /// About a fortieth of a second at the usual rates.
 const FRAMES_AT_ONCE: usize = 1152;
+/// Opus has no rate of its own. This is the best one it can be decoded at.
+const OPUS_RATE: u32 = 48_000;
 const SANE_RATES: std::ops::RangeInclusive<u32> = 4_000..=384_000;
 
 type Source = BufReader<File>;
@@ -22,7 +32,17 @@ enum Decoder {
     Wav(hound::WavReader<Source>),
     Flac(claxon::FlacReader<Source>, Vec<i32>),
     Ogg(Box<lewton::inside_ogg::OggStreamReader<Source>>),
+    Opus(Box<Opus>),
     Mp3(Box<nanomp3::Reader<Source, f32>>),
+    Windows(WindowsFile),
+}
+
+struct Opus {
+    reader: OggOpusReader<Source>,
+    packet: OggPacket,
+    decoder: OpusDecoder,
+    /// Leaves out what the encoder added at the start and the end.
+    trim: Trim,
 }
 
 /// A sound file being read from its start to its end.
@@ -52,9 +72,18 @@ impl SoundFile {
         (source.by_ref().take(64).read_to_end(&mut start)).map_err(unreadable)?;
         source.seek(SeekFrom::Start(0)).map_err(unreadable)?;
 
-        let (decoder, sample_rate, channels) = open_as(&start, source, path)?;
+        if start.is_empty() {
+            return Err(EMPTY.into());
+        }
+        let by_windows = || {
+            let file = WindowsFile::open(path)?;
+            let (rate, channels) = (file.sample_rate, file.channels);
+            Some((Decoder::Windows(file), rate, channels))
+        };
+        let opened = open_as(&start, source, path).or_else(by_windows);
+        let (decoder, sample_rate, channels) = opened.ok_or(UNPLAYABLE)?;
         if channels == 0 || !SANE_RATES.contains(&sample_rate) {
-            return Err(DAMAGED.into());
+            return Err(UNPLAYABLE.into());
         }
         Ok(SoundFile {
             decoder,
@@ -92,51 +121,55 @@ impl SoundFile {
     }
 }
 
-fn open_as(
-    start: &[u8],
-    source: Source,
-    path: &Path,
-) -> Result<(Decoder, u32, usize), &'static str> {
-    if start.is_empty() {
-        return Err(EMPTY);
-    }
+/// `None` for files that only Windows may know.
+fn open_as(start: &[u8], source: Source, path: &Path) -> Option<(Decoder, u32, usize)> {
     if start.starts_with(b"RIFF") {
-        let reader = hound::WavReader::new(source).map_err(|_| DAMAGED)?;
+        let reader = hound::WavReader::new(source).ok()?;
         let spec = reader.spec();
         if spec.sample_format == hound::SampleFormat::Float && spec.bits_per_sample != 32 {
-            return Err(DAMAGED);
+            return None;
         }
         let channels = spec.channels.into();
-        return Ok((Decoder::Wav(reader), spec.sample_rate, channels));
+        return Some((Decoder::Wav(reader), spec.sample_rate, channels));
     }
     if start.starts_with(b"fLaC") {
-        let reader = claxon::FlacReader::new(source).map_err(|_| DAMAGED)?;
+        let reader = claxon::FlacReader::new(source).ok()?;
         let info = reader.streaminfo();
         let decoder = Decoder::Flac(reader, Vec::new());
-        return Ok((decoder, info.sample_rate, info.channels as usize));
+        return Some((decoder, info.sample_rate, info.channels as usize));
     }
     if start.starts_with(b"OggS") {
         if start.windows(8).any(|bytes| bytes == b"OpusHead") {
-            return Err(OPUS);
+            let reader = OggOpusReader::new(source).ok()?;
+            let head = reader.head();
+            let channels = head.channel_count.into();
+            let opus = Opus {
+                decoder: head.decoder(OPUS_RATE as i32).ok()?,
+                trim: Trim::new(head, OPUS_RATE as i32, channels).ok()?,
+                packet: OggPacket::default(),
+                reader,
+            };
+            return Some((Decoder::Opus(Box::new(opus)), OPUS_RATE, channels));
         }
-        let reader = lewton::inside_ogg::OggStreamReader::new(source).map_err(|_| DAMAGED)?;
+        let reader = lewton::inside_ogg::OggStreamReader::new(source).ok()?;
         let head = &reader.ident_hdr;
         let (rate, channels) = (head.audio_sample_rate, head.audio_channels.into());
-        return Ok((Decoder::Ogg(Box::new(reader)), rate, channels));
+        return Some((Decoder::Ogg(Box::new(reader)), rate, channels));
     }
     // An MP3 has no beginning of its own, and its decoder finds something like sound in anything.
     let is_mp3 = start.starts_with(b"ID3")
-        || matches!(start, [0xff, second, ..] if second & 0xe0 == 0xe0)
+        // AAC files begin nearly the same, but with zeros for the layer.
+        || matches!(start, [0xff, second, ..] if second & 0xe0 == 0xe0 && second & 0x06 != 0)
         || (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
     if !is_mp3 || start.get(4..8) == Some(b"ftyp") {
-        return Err(UNKNOWN);
+        return None;
     }
     // Finding out how long it is would mean reading all of it first.
     let options = nanomp3::Options::default().skip_scan(true);
-    let reader = nanomp3::Reader::with_options(source, options).map_err(|_| DAMAGED)?;
-    let channels = reader.channels().ok_or(EMPTY)? as usize;
+    let reader = nanomp3::Reader::with_options(source, options).ok()?;
+    let channels = reader.channels()? as usize;
     let rate = reader.sample_rate();
-    Ok((Decoder::Mp3(Box::new(reader)), rate, channels))
+    Some((Decoder::Mp3(Box::new(reader)), rate, channels))
 }
 
 impl Decoder {
@@ -188,12 +221,28 @@ impl Decoder {
                 to.extend((0..frames).flat_map(|at| planes.iter().map(move |plane| plane[at])));
                 true
             }
+            Decoder::Opus(opus) => {
+                let Ok(true) = opus.reader.read_packet_into(&mut opus.packet) else {
+                    return false;
+                };
+                to.resize(MAX_PACKET_SAMPLES * channels, 0.0);
+                let data = &opus.packet.data;
+                let Ok(count) = opus.decoder.decode(data, MAX_PACKET_SAMPLES, to) else {
+                    to.clear();
+                    return false;
+                };
+                let kept = opus.trim.keep_range(&opus.packet, count * channels);
+                to.truncate(kept.end);
+                to.drain(..kept.start);
+                true
+            }
             Decoder::Mp3(reader) => {
                 to.resize(FRAMES_AT_ONCE * channels, 0.0);
                 let count = reader.read(to).unwrap_or(0);
                 to.truncate(count);
                 count > 0
             }
+            Decoder::Windows(file) => file.decode(to),
         }
     }
 }

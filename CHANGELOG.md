@@ -3,8 +3,10 @@
 ## Unreleased
 
 **Soundboard**
-- Microphones have a **Soundboard** now, below the plugins. Add MP3, WAV, OGG or FLAC files, or drop
-  them there, and press one to play it to everybody who hears you. Pressing it again stops it.
+- Microphones have a **Soundboard** now, below the plugins. Add sound files, or drop them
+  there, and press one to play it to everybody who hears you. Pressing it again stops it.
+- It plays MP3, WAV, OGG, Opus and FLAC, and what Windows can decode, such as M4A, WMA and the sound
+  of MP4 videos.
 - **Hear sounds** also plays them on your speakers or headphones.
 - **Shortcuts** play the first nine with Ctrl+Shift+1 to 9, also while you're in a game.
   Ctrl+Shift+0 stops them all.

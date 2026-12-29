@@ -71,7 +71,7 @@ impl Rack {
             })
             .child(
                 button("add sounds", Look::Plain, cx)
-                    .tooltip(tip("MP3, WAV, OGG or FLAC. You can also drop files here"))
+                    .tooltip(tip("MP3, M4A, WAV, OGG, MP4 and more. You can also drop files here"))
                     .on_click(cx.listener(|this, _, _, cx| actions::add_sounds(&this.studio, cx)))
                     .child(icon("plus", 15.0, p.muted))
                     .child("Add sounds"),

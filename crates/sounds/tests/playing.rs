@@ -165,12 +165,19 @@ fn read_all(path: &Path) -> (u32, Vec<[f32; 2]>) {
 
 #[test]
 fn every_kind_of_file_is_read() {
-    for name in ["tone.mp3", "tone.ogg", "tone.flac"] {
+    for (name, expected_rate) in [
+        ("tone.mp3", 44_100),
+        ("tone.ogg", 44_100),
+        ("tone.flac", 44_100),
+        ("opus.ogg", 48_000),
+        ("tone.m4a", 44_100),
+        ("tone.wma", 44_100),
+    ] {
         let (rate, frames) = read_all(&file(name));
-        assert_eq!(rate, 44_100);
-        let off = frames.len().abs_diff(22_050);
+        assert_eq!(rate, expected_rate);
+        let off = frames.len().abs_diff(rate as usize / 2);
         assert!(off < 1200, "{name} has {} frames", frames.len());
-        let middle = &frames[4_410..17_640];
+        let middle = &frames[rate as usize / 10..rate as usize * 2 / 5];
         let side = |side: usize| middle.iter().map(|it| it[side]).collect::<Vec<_>>();
         let (left, right) = (tone(&side(0), 440.0, rate), tone(&side(1), 440.0, rate));
         assert!((left - 0.5).abs() < 0.03, "{name}: {left} on the left");
@@ -203,19 +210,20 @@ fn wav_files_of_all_sizes_are_read() {
 fn files_that_cannot_be_played_say_why() {
     let reason = |path: &Path| SoundFile::open(path).err().expect("it can't be played");
     assert!(reason(Path::new("nowhere.mp3")).contains("isn't there"));
-    assert!(reason(&file("opus.ogg")).contains("Opus"));
-    assert!(reason(&file("../playing.rs")).contains("Only MP3"));
+    assert!(reason(&file("../playing.rs")).contains("unusual kind"));
 
     let folder = std::env::temp_dir();
     let id = std::process::id();
-    let good = ["tone.mp3", "tone.ogg", "tone.flac"].map(|name| fs::read(file(name)).unwrap());
+    let good = ["tone.mp3", "tone.ogg", "tone.flac", "opus.ogg", "tone.m4a"];
+    let good = good.map(|name| fs::read(file(name)).unwrap());
     let mut broken: Vec<(&str, Vec<u8>)> = vec![
         ("empty.mp3", Vec::new()),
         ("words.mp3", b"These are only words. ".repeat(500)),
         ("head.wav", b"RIFF\x24\0\0\0WAVEfmt ".to_vec()),
     ];
     let mut random = 7u32;
-    for (name, bytes) in ["bad.mp3", "bad.ogg", "bad.flac"].iter().zip(good) {
+    let bad = ["bad.mp3", "bad.ogg", "bad.flac", "bad-opus.ogg", "bad.m4a"];
+    for (name, bytes) in bad.iter().zip(good) {
         let mut bytes = bytes;
         for at in (60..bytes.len()).step_by(97) {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -240,6 +248,7 @@ fn files_that_cannot_be_played_say_why() {
         assert_eq!(last, News::Ended(name.into()));
         fs::remove_file(&path).unwrap();
     }
+    assert!(is_supported(Path::new("video.mp4")));
     assert!(is_supported(Path::new("a.b.MP3")) && !is_supported(Path::new("mp3")));
 }
 

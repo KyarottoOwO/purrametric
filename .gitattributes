@@ -6,3 +6,5 @@
 *.mp3 binary
 *.ogg binary
 *.flac binary
+*.m4a binary
+*.wma binary

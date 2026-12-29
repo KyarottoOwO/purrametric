@@ -7,6 +7,7 @@
 mod feed;
 mod file;
 mod player;
+mod windows_file;
 
 pub use feed::{Feed, Mixer};
 pub use file::{EXTENSIONS, SoundFile, is_supported};

@@ -614,7 +614,7 @@ impl Studio {
         if let Some(other) = others.first() {
             let shown = other.file_name().unwrap_or_default().to_string_lossy();
             self.warn(format!(
-                "“{shown}” can't be added. Only MP3, WAV, OGG and FLAC files can be played."
+                "“{shown}” can't be added. It doesn't look like a sound or a video."
             ));
         }
         let new = files.into_iter().map(|file| SoundButton {
